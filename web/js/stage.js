@@ -54,14 +54,19 @@ let raf = 0;
 function ensureAudio() {
   if (ctx) return;
   ctx = new AudioContext({ latencyHint: "interactive" });
+  // Music and microphones meet on one bus with a limiter, so their sum never clips
+  // (clipping is heard as crackles in the headphones).
+  const bus = new GainNode(ctx);
+  const limiter = new DynamicsCompressorNode(ctx, { threshold: -4, knee: 0, ratio: 20, attack: 0.001, release: 0.1 });
+  bus.connect(limiter).connect(ctx.destination);
   master = new GainNode(ctx);
-  master.connect(ctx.destination);
+  master.connect(bus);
   vocalsGain = new GainNode(ctx, { gain: settings.volVocals });
   bandGain = new GainNode(ctx, { gain: settings.volBand });
   vocalsGain.connect(master);
   bandGain.connect(master);
-  mic = new Mic(ctx, ctx.destination);
-  mic2 = new Mic(ctx, ctx.destination);
+  mic = new Mic(ctx, bus);
+  mic2 = new Mic(ctx, bus);
   mics = [mic, mic2];
   for (const m of mics) {
     m.setVolume(settings.micVol);
@@ -73,16 +78,20 @@ function ensureAudio() {
 
 // ------------------------------------------------------------ open / close
 
-export async function open(songId) {
+// opts.players: two names for a tournament duet (first microphone, second microphone)
+// opts.onResult: called once with { scores, title } when the duet has been sung
+export async function open(songId, opts = {}) {
   close();
   ensureAudio();
   const state = (S = {
+    players: opts.players || null, onResult: opts.onResult || null,
     id: songId, song: null, buffers: null, sources: [],
     playing: false, t0: 0, pausedAt: 0,
     notes: [], sang: false,
     who: [0, 1].map(() => ({ trail: [], lastVoiceT: null, wasSound: false, sang: false })),
     lineKey: "", wordEls: [], lyricsOffset: loadOffset(songId),
     finished: false,
+    takes: [null, null],             // per singer: microphone recording for the lyrics check
   });
 
   $("loading").hidden = false;
@@ -92,6 +101,9 @@ export async function open(songId) {
   $("seek").disabled = true;
   $("score").textContent = "0";
   $("score2").textContent = "0";
+  showPlayers();
+  $("again").hidden = false;
+  $("result-back").textContent = "Back to the songbook";
   $("line-now").textContent = "";
   $("line-next").textContent = "";
   $("st-title").textContent = "";
@@ -99,7 +111,7 @@ export async function open(songId) {
   showNotice("");
   syncControls();
   raf = requestAnimationFrame(frame);
-  startMic();                                      // asks for permission the first time
+  startMic().then(checkDuetMic);                   // asks for permission the first time
 
   try {
     const song = await (await fetch(`/api/songs/${songId}/data`)).json();
@@ -142,7 +154,7 @@ function setSong(song) {
 
 function lyricsSummary(ly) {
   const parts = [ly.source_label || "No lyrics"];
-  if (ly.lines.length) parts.push(ly.word_level ? "timed word by word" : "timed line by line");
+  if (ly.lines.length && ly.source !== "pasted-rough") parts.push(ly.word_level ? "timed word by word" : "timed line by line");
   return parts.join(", ") + "." + (ly.warnings?.length ? " " + ly.warnings.join(" ") : "");
 }
 
@@ -205,7 +217,7 @@ function pause() {
   S.pausedAt = clamp(songTime(), 0, S.duration);
   stopSources();
   S.playing = false;
-  if (S.rec?.state === "recording") S.rec.pause();
+  for (const tk of S.takes) if (tk?.rec.state === "recording") tk.rec.pause();
   $("play").textContent = "Play";
   $("play").setAttribute("aria-label", "Play");
 }
@@ -271,6 +283,27 @@ function parts(k = 0, upTo = Infinity) {
 }
 const pct = (x) => (x === null || x === undefined ? "–" : `${Math.round(x * 100)}%`);
 const duo = () => !!mic2?.active;
+const singer = (k) => S?.players?.[k] || SINGERS[k].name;
+
+// In a tournament duet the header shows both names next to their scores.
+function showPlayers() {
+  const p = S?.players;
+  $("score-label").hidden = !!p;
+  ["name1", "name2"].forEach((id, k) => {
+    $(id).hidden = !p;
+    $(id).textContent = p ? p[k] : "";
+  });
+  $("score2").hidden = !p;
+  $("score").classList.toggle("is-duo", !!p);
+}
+
+// A duet needs the second microphone: say so until it is on.
+function checkDuetMic() {
+  if (!S?.players) return;
+  if (!mic.active) return;                          // the first microphone has its own notice
+  if (!mic2.active) showNotice(`${S.players[1]} needs the second microphone: pick it next to the first one.`, "duet");
+  else if ($("notice").dataset.kind === "duet") showNotice("");
+}
 
 function noteAt(t) {
   const notes = S.notes;
@@ -343,7 +376,7 @@ async function finish() {
   pause();
   S.pausedAt = S.duration;
   S.finished = true;
-  const two = duo() && S.who[1].sang;
+  const two = !!S.players || (duo() && S.who[1].sang);
   const totals = [score(0), two ? score(1) : 0];
   const lead = two && totals[1] > totals[0] ? 1 : 0;
   const total = totals[lead];
@@ -353,13 +386,15 @@ async function finish() {
     $("result-score").parentElement.hidden = true;
     $("result-parts").hidden = true;
     discardTake();
-    $("result-detail").textContent = mic?.active
+    $("result-detail").textContent = S.players && mic?.active
+      ? "Nobody was heard, so this duet does not count yet. Sing it again or pick another song."
+      : mic?.active
       ? "The microphone did not pick up any singing, so there is no score this time."
       : "Turn on a microphone to see your pitch and get a score.";
   } else {
     const fmt = (x) => x.toLocaleString("en-US");
     $("result-rank").textContent = !two ? RANKS.find(([min]) => total >= min)[1]
-      : totals[0] === totals[1] ? "A tie" : `${SINGERS[lead].name} wins`;
+      : totals[0] === totals[1] ? "A tie" : `${singer(lead)} wins`;
     $("result-score").parentElement.hidden = false;
     $("result-score").textContent = two ? `${fmt(totals[0])} : ${fmt(totals[1])}` : fmt(total);
     $("result-of").hidden = two;
@@ -367,18 +402,32 @@ async function finish() {
     $("result-parts").hidden = false;
     $("part-melody").textContent = two ? `${pct(p.melody)} : ${pct(q.melody)}` : pct(p.melody);
     $("part-rhythm").textContent = two ? `${pct(p.rhythm)} : ${pct(q.rhythm)}` : pct(p.rhythm);
-    checkText();                                    // fills in "Lyrics" when the server has listened
-    let detail = two ? "Gold on the left, violet on the right."
+    checkText(two ? [0, 1] : [0]);                  // fills in "Lyrics" when the server has listened
+    let detail = two ? `${singer(0)} on the left, ${singer(1)} on the right.`
       : `You hit ${Math.round(accuracy * 100)}% of the notes' total length.`;
+    const state = S;
+    if (S.onResult) {                               // a tournament duet counts once
+      const report = S.onResult;
+      S.onResult = null;
+      try {
+        const saved = await report({ scores: totals, title: S.song?.title || "" });
+        if (saved !== false) {
+          detail += " The points are in the tournament.";
+          $("again").hidden = true;
+          $("result-back").textContent = "Back to the tournament";
+        }
+      } catch { detail += " The points could not be saved."; }
+    }
     try {
-      const res = await fetch(`/api/songs/${S.id}/score`, {
+      const res = await fetch(`/api/songs/${state.id}/score`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ score: total, accuracy }),
+        body: JSON.stringify({ score: total, accuracy, singer: state.players ? state.players[lead] : null }),
       });
       const best = await res.json();
-      detail += best.is_best ? " That is your best on this song."
-        : ` Your best on this song is ${Number(best.best_score).toLocaleString("en-US")}.`;
+      detail += best.is_best ? " That is the best on this song so far."
+        : ` The best on this song is ${Number(best.best_score).toLocaleString("en-US")}.`;
     } catch { /* score is still shown */ }
+    if (S !== state) return;
     $("result-detail").textContent = detail;
   }
   $("result").hidden = false;
@@ -625,7 +674,7 @@ function frame() {
       }
       const sc = String(score().toLocaleString("en-US"));
       if ($("score").textContent !== sc) $("score").textContent = sc;
-      const two = duo();
+      const two = duo() || !!S.players;
       if ($("score2").hidden === two) { $("score2").hidden = !two; $("score").classList.toggle("is-duo", two); }
       if (two) {
         const sc2 = String(score(1).toLocaleString("en-US"));
@@ -685,6 +734,7 @@ async function startMic(deviceId = settings.micDevice) {
     select2.value = settings.mic2;
     saveSettings();
     await startMic2();
+    recordTake();                                   // turned on during the song: record from here
     if ($("notice").dataset.kind === "mic") showNotice("");
   } catch (err) {
     mic2.stop();
@@ -708,6 +758,7 @@ async function startMic2() {
   try {
     await mic2.start(choice.deviceId, settings.speakerMode, choice.channel, true);
     if (!S) mic2.stop();
+    else recordTake();                              // joined during the song: record from here
   } catch {
     settings.mic2 = "";
     $("mic2-device").value = "";
@@ -783,7 +834,7 @@ function init() {
   $("mic2-device").addEventListener("change", (e) => {
     settings.mic2 = e.target.value;
     saveSettings();
-    startMic2();
+    startMic2().then(checkDuetMic);
   });
 
   $("play").addEventListener("click", () => (S?.playing ? pause() : play()));
@@ -812,6 +863,7 @@ function init() {
 
   $("open-settings").addEventListener("click", () => {
     $("ly-status").textContent = "";
+    $("ly-status").hidden = true;
     syncControls();
     $("settings").showModal();
   });
@@ -819,6 +871,11 @@ function init() {
   $("ly-own").addEventListener("click", () => redoLyrics("own"));
   $("ly-ear").addEventListener("click", () => redoLyrics("ear"));
   $("ly-transcribe").addEventListener("click", () => redoLyrics("transcribe"));
+  $("ly-load").addEventListener("click", () => {
+    if (!S?.song) return;
+    $("ly-text").value = S.song.lyrics.lines.map((l) => l.text).join("\n");
+    $("ly-text").focus();
+  });
   $("redo-melody").addEventListener("click", redoMelody);
 }
 
@@ -826,15 +883,16 @@ async function redoLyrics(mode) {
   if (!S?.song) return;
   const state = S;
   const status = $("ly-status");
-  const buttons = ["ly-own", "ly-search", "ly-ear", "ly-transcribe"].map($);
+  const buttons = ["ly-own", "ly-load", "ly-search", "ly-ear", "ly-transcribe"].map($);
   const own = $("ly-text").value.trim();
+  const say = (text) => { status.textContent = text; status.hidden = !text; if (text) status.scrollIntoView({ block: "nearest", behavior: "smooth" }); };
   if (mode === "own" && !own) {
-    status.textContent = "Paste your lyrics into the box first.";
+    say("Paste the lyrics into the box first.");
     $("ly-text").focus();
     return;
   }
   buttons.forEach((b) => (b.disabled = true));
-  status.textContent = "Working on the lyrics. This can take a minute or two.";
+  say("Working on the lyrics. This can take a few minutes.");
   try {
     const res = await fetch(`/api/songs/${S.id}/lyrics`, {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -853,7 +911,7 @@ async function redoLyrics(mode) {
       if (S !== state) return;
       const meta = await (await fetch(`/api/songs/${S.id}`)).json();
       if (meta.status !== "processing" && meta.status !== "queued") break;
-      status.textContent = `${meta.step_label || "Working"} (${Math.round((meta.progress || 0) * 100)}%)`;
+      say(`${meta.step_label || "Working"} (${Math.round((meta.progress || 0) * 100)}%)`);
     }
     const song = await (await fetch(`/api/songs/${S.id}/data`)).json();
     if (S !== state) return;
@@ -867,63 +925,85 @@ async function redoLyrics(mode) {
     $("st-title").textContent = song.title;
     $("st-artist").textContent = song.artist || "";
     $("lyrics-source").textContent = lyricsSummary(song.lyrics);
-    const warn = song.lyrics.warnings?.length ? " " + song.lyrics.warnings.join(" ") : "";
-    status.textContent = (song.lyrics.lines.length
-      ? `Done: ${song.lyrics.lines.length} lines. ${song.lyrics.source_label}.`
-      : "No lyrics could be found or timed.") + warn;
+    const n = song.lyrics.lines.length;
+    const DONE = {
+      "pasted-ear": `Your lyrics are in (${n} lines), timed word by word to the singing.`,
+      "pasted-rough": `Your lyrics are in (${n} lines), with approximate timing.`,
+      "pasted-synced": `Your synced lyrics are in (${n} lines).`,
+      "lrclib-synced": `Found time-synced lyrics online (${n} lines).`,
+      "lrclib-ear": `Found lyrics online and timed them to the singing (${n} lines).`,
+      "lrclib-untimed-fallback": "Found lyrics online, but timed for another version of the song. Shift them with “Lyrics appear” if needed.",
+      "whisperx": `Wrote down what is sung (${n} lines). Expect mistakes.`,
+    };
+    say(n ? DONE[song.lyrics.source] || `Done: ${n} lines.` : "No lyrics could be found or timed. See “Now” above for why.");
     if (song.lyrics.lines.length && $("notice").dataset.kind !== "mic") showNotice("");
   } catch (err) {
-    status.textContent = err.message;
+    say(err.message);
   } finally {
     buttons.forEach((b) => (b.disabled = false));
   }
 }
 
-// ---- a recording of the microphone, checked against the lyrics after the song
+// ---- a recording of each singer's microphone, checked against the lyrics after the song
 
 function recordTake() {
-  if (!mic?.active || !mic.stream || !window.MediaRecorder || !S.song?.lyrics.lines.length) return;
-  if (S.rec && S.rec.stream !== mic.stream) discardTake();
-  if (S.rec) { if (S.rec.state === "paused") S.rec.resume(); return; }
-  try {
-    const rec = new MediaRecorder(mic.stream, { audioBitsPerSecond: 64000 });
-    S.takeChunks = [];
-    S.takeFrom = S.pausedAt;
-    rec.ondataavailable = (e) => { if (e.data.size) S?.takeChunks?.push(e.data); };
-    rec.start(1000);
-    S.rec = rec;
-  } catch { S.rec = null; }
+  if (!S?.playing || !window.MediaRecorder || !S.song?.lyrics.lines.length) return;
+  mics.forEach((m, k) => {
+    const tk = S.takes[k];
+    if (tk) { if (tk.rec.state === "paused") tk.rec.resume(); return; }
+    if (!m.active) return;
+    try {
+      const rec = new MediaRecorder(m.recordStream, { audioBitsPerSecond: 64000 });
+      const take = { rec, chunks: [], from: songTime() };
+      rec.ondataavailable = (e) => { if (e.data.size) take.chunks.push(e.data); };
+      rec.start(1000);
+      S.takes[k] = take;
+    } catch { S.takes[k] = null; }
+  });
 }
 
 function discardTake() {
   if (!S) return;
-  try { if (S.rec && S.rec.state !== "inactive") S.rec.stop(); } catch { /* already stopped */ }
-  S.rec = null;
-  S.takeChunks = [];
+  for (const tk of S.takes) {
+    try { if (tk && tk.rec.state !== "inactive") tk.rec.stop(); } catch { /* already stopped */ }
+  }
+  S.takes = [null, null];
 }
 
-async function checkText() {
+// Send one singer's take to the server; resolves to a share (0..1) or null.
+async function scoreTake(state, take) {
+  const rec = take.rec;
+  await new Promise((resolve) => { rec.onstop = resolve; rec.state === "inactive" ? resolve() : rec.stop(); });
+  const blob = new Blob(take.chunks, { type: rec.mimeType || "audio/webm" });
+  if (!blob.size) return null;
+  const form = new FormData();
+  form.append("audio", blob, /mp4|aac/.test(blob.type) ? "take.mp4" : "take.webm");
+  form.append("start", String(take.from || 0));
+  const res = await (await fetch(`/api/songs/${state.id}/text-score`, { method: "POST", body: form })).json();
+  if (!res.available) state.textUnavailable = true;
+  return res.available && res.score !== null ? res.score : null;
+}
+
+// singers: which singers to check (index 0 = gold, 1 = violet)
+async function checkText(singers) {
   const out = $("part-text");
-  const state = S, rec = S.rec;
+  const state = S;
   out.classList.remove("is-pending");
-  if (!rec) { out.textContent = "–"; return; }
+  out.title = "";
+  const takes = singers.map((k) => state.takes[k]);
+  state.takes = [null, null];
+  if (!takes.some(Boolean)) { out.textContent = "–"; return; }
   out.textContent = "listening…";
   out.classList.add("is-pending");
-  try {
-    await new Promise((resolve) => { rec.onstop = resolve; rec.state === "inactive" ? resolve() : rec.stop(); });
-    const blob = new Blob(S.takeChunks, { type: rec.mimeType || "audio/webm" });
-    const form = new FormData();
-    form.append("audio", blob, /mp4|aac/.test(blob.type) ? "take.mp4" : "take.webm");
-    form.append("start", String(S.takeFrom || 0));
-    state.rec = null;
-    const res = await (await fetch(`/api/songs/${state.id}/text-score`, { method: "POST", body: form })).json();
+  // one after the other: the server checks them in turn anyway
+  const shares = [];
+  for (const take of takes) {
+    try { shares.push(take ? await scoreTake(state, take) : null); } catch { shares.push(null); }
     if (S !== state) return;
-    out.classList.remove("is-pending");
-    out.textContent = res.available && res.score !== null ? pct(res.score) : "–";
-    if (!res.available) out.title = "Needs WhisperX; not available right now.";
-  } catch {
-    if (S === state) { out.classList.remove("is-pending"); out.textContent = "–"; }
   }
+  out.classList.remove("is-pending");
+  out.textContent = shares.map((v) => (v === null ? "–" : pct(v))).join(" : ");
+  if (state.textUnavailable) out.title = "Needs WhisperX; not available right now.";
 }
 
 async function redoMelody() {

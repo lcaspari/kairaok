@@ -37,6 +37,31 @@ def detect_language(text: str, default: str = "en") -> str:
         return default
 
 
+def text_languages(lines: list[str], max_n: int = 2, min_share: float = 0.2) -> list[str]:
+    """Languages of a lyric text, most frequent first, judged line by line, so
+    a song that switches between German and Turkish yields both."""
+    try:
+        from collections import Counter
+
+        from langdetect import DetectorFactory, detect
+
+        DetectorFactory.seed = 0
+        counts: Counter = Counter()
+        for line in lines:
+            if len(line.split()) >= 2:
+                try:
+                    counts[detect(line).split("-")[0]] += 1
+                except Exception:
+                    pass
+        total = sum(counts.values())
+        if not total:
+            return []
+        langs = [lang for lang, c in counts.most_common() if c / total >= min_share]
+        return (langs or [counts.most_common(1)[0][0]])[:max_n]
+    except Exception:
+        return []
+
+
 def _free(*objs) -> None:
     for o in objs:
         del o

@@ -93,7 +93,9 @@ def _reconcile(song: dict) -> None:
     ly = song["lyrics"]
     raw_lines = ly.get("raw_lines") or ly["lines"]
     raw_notes = song.get("notes_raw") or song["notes"]
-    notes, lines = sync.reconcile(raw_notes, raw_lines, bool(ly.get("word_level")))
+    # lyrics written down by ear often miss whole passages: never cut melody because of them
+    trim = ly.get("source") not in ("whisperx",)
+    notes, lines = sync.reconcile(raw_notes, raw_lines, bool(ly.get("word_level")), trim=trim)
     song["notes_raw"], ly["raw_lines"] = raw_notes, raw_lines
     song["notes"] = notes
     ly["lines"] = lyrics.finalize(lines, song["duration"])
@@ -194,9 +196,10 @@ def redo_lyrics(song_id: str, artist: str, title: str, pasted: str, mode: str) -
         song.update({"lyrics": lyr, "artist": artist, "title": title})
         _reconcile(song)
         (d / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
+        extra = {"pasted_lyrics": pasted} if pasted.strip() and mode != "transcribe" else {}
         write_meta(song_id, status="ready", step="ready", step_label="Ready to sing", progress=1.0,
                    artist=artist, title=title, lyrics_source=lyr["source"],
-                   warnings=lyr["warnings"], error=None)
+                   warnings=lyr["warnings"], error=None, **extra)
     except Exception as exc:
         traceback.print_exc()
         # the song itself is still singable
@@ -228,9 +231,40 @@ SOURCE_LABELS = {
     "lrclib-untimed-fallback": "Synced lyrics from LRCLIB (a different version of the song)",
     "pasted-synced": "Your synced lyrics",
     "pasted-ear": "Your lyrics, timed by ear with WhisperX",
+    "pasted-rough": "Your lyrics, placed over the singing (timing approximate)",
     "whisperx": "Transcribed by ear with WhisperX",
     "none": "No lyrics",
 }
+
+
+def _time_text_by_ear(vocals: str, texts: list[str], progress) -> tuple[list[dict], float, Optional[str], list[dict]]:
+    """Time known lyric text by listening: WhisperX writes down what is sung and
+    the text is placed onto those word times.
+
+    Whisper is told the language of the text (instead of guessing it from the
+    first seconds of audio). For songs in several languages it listens in the
+    two most common ones and, if neither fits well, combines what it heard in both.
+    Returns (lines, match_ratio, language, segments).
+    """
+    langs = align.text_languages(texts) or [None]
+    runs = []
+    best = ([], 0.0, langs[0], [])
+    for k, lang in enumerate(langs):
+        part = (lambda f, k=k: progress((k + f) / len(langs)))
+        segments, heard, used = align.transcribe(vocals, language=lang, progress=part)
+        runs.append((heard, segments))
+        lines, ratio = align.map_lyrics(texts, heard)
+        if ratio > best[1]:
+            best = (lines, ratio, used, segments)
+        if ratio >= 0.6:
+            break
+    if len(runs) > 1 and best[1] < 0.6:
+        merged = sorted((w for heard, _ in runs for w in heard), key=lambda w: w["start"])
+        lines, ratio = align.map_lyrics(texts, merged)
+        if ratio > best[1]:
+            best = (lines, ratio, langs[0], runs[0][1])
+    progress(1.0)
+    return best
 
 
 def build_lyrics(d: Path, artist: str, title: str, duration: float, pasted: str,
@@ -291,39 +325,46 @@ def build_lyrics(d: Path, artist: str, title: str, duration: float, pasted: str,
                 except Exception as exc:
                     warnings.append(f"Word-level timing skipped ({exc}).")
     else:                                               # needs timing by ear
+        segments: list[dict] = []
         if has_whisperx and (texts or mode == "transcribe" or source == "none"):
             try:
-                segments, heard, language = align.transcribe(vocals, progress=sub(0.15, 1.0))
                 if texts:
-                    lines, ratio = align.map_lyrics(texts, heard)
+                    lines, ratio, language, segments = _time_text_by_ear(vocals, texts, sub(0.15, 1.0))
                     word_level = True
                     if ratio < 0.3:
                         lines = []
-                        warnings.append("The lyric text did not match what is sung in this recording.")
+                        if source != "pasted-ear":
+                            warnings.append("The lyric text did not match what is sung in this recording.")
                 else:
+                    segments, _, language = align.transcribe(vocals, progress=sub(0.15, 1.0))
                     lines, source, word_level = align.segments_to_lines(segments), "whisperx", True
                     if lines:
                         warnings.append("Lyrics were written down by ear and may contain mistakes.")
                     else:
                         source = "none"
-                if not lines and texts:
-                    if fallback_lrc:
-                        lines = lyrics.lines_from_lrc(fallback_lrc, duration)
-                        lyrics.trim_line_ends(lines, notes)
-                        source, word_level = "lrclib-untimed-fallback", False
-                    else:
-                        lines, source = align.segments_to_lines(segments), "whisperx"
-                        if lines:
-                            warnings.append("Showing what WhisperX heard instead.")
             except Exception as exc:
                 warnings.append(f"WhisperX failed ({exc}).")
-        if not lines and not has_whisperx:
-            if fallback_lrc:
+
+        if not lines and texts:
+            if source == "pasted-ear":
+                # your own text is never replaced: place it over the singing instead
+                lines = sync.place_by_singing(texts, notes, duration)
+                source, word_level = "pasted-rough", False
+                warnings.append("They could not be matched word by word to the singing (common in "
+                                "songs with several languages), so they are spread over the sung "
+                                "passages. Shift them with “Lyrics appear” if needed.")
+            elif fallback_lrc:
                 lines = lyrics.lines_from_lrc(fallback_lrc, duration)
                 lyrics.trim_line_ends(lines, notes)
-                source = "lrclib-untimed-fallback"
-            elif texts or source == "none":
+                source, word_level = "lrclib-untimed-fallback", False
+            elif segments:
+                lines, source, word_level = align.segments_to_lines(segments), "whisperx", True
+                if lines:
+                    warnings.append("Showing what WhisperX heard instead.")
+            elif not has_whisperx:
                 warnings.append("WhisperX is not installed, so lyrics could not be timed by ear.")
+        elif not lines and not has_whisperx and source == "none":
+            warnings.append("WhisperX is not installed, so lyrics could not be timed by ear.")
         if source == "lrclib-untimed-fallback":
             warnings.append("These lyrics were timed for a different version of the song. "
                             "Use the lyrics offset if they run early or late.")

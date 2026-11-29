@@ -115,14 +115,48 @@ def lines_from_lrc(text: str, duration: float) -> list[dict]:
     return lines
 
 
+# Copied lyrics (Genius and similar sites) carry more than the sung text.
+_LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]*)\)")        # [text](url)
+_ANNOTATION = re.compile(r"genius\.com/\d+/")                     # a lyric line with an explanation
+_BRACKETS = re.compile(r"\[[^\]]*\]")                              # [Hook: …], [Songtext zu …]
+_JUNK_LINE = re.compile(
+    r"^(you might also like|\d+\s*contributors?\b.*|embed|get tickets as low as .*)$", re.IGNORECASE)
+_HEADER = re.compile(r"\blyrics$", re.IGNORECASE)                   # "Summer of My Life Lyrics", first line only
+
+
+def _unlink(line: str) -> Optional[str]:
+    """Keep the text of links that mark lyric lines; drop lines that are only a
+    link elsewhere (song suggestions, ads)."""
+    links = list(_LINK.finditer(line))
+    if not links:
+        return line
+    rest = _LINK.sub("", line).strip()
+    if not rest and all(not _ANNOTATION.search(m.group(2)) for m in links):
+        return None                                  # e.g. "[BLUE](https://genius.com/…-lyrics)"
+    return _LINK.sub(lambda m: m.group(1), line)
+
+
 def plain_to_texts(text: str) -> list[str]:
-    """Plain lyrics -> list of sung lines (drops blank lines and [Chorus] markers)."""
+    """Plain lyrics -> list of sung lines.
+
+    Drops blank lines, everything in square brackets ([Intro: Ezhel], [Hook],
+    [Songtext zu …]), (Chorus)-style markers, and what copying from a lyrics
+    site brings along: links, "You might also like" suggestions, "Embed".
+    """
     out = []
     for raw in (text or "").splitlines():
         raw = _TS.sub("", raw).strip()
         if not raw or _SECTION.match(raw):
             continue
-        out.append(raw)
+        line = _unlink(raw)
+        if line is None:
+            continue
+        line = _BRACKETS.sub(" ", line)
+        line = re.sub(r"\d*Embed$", "", line)
+        line = re.sub(r"\s{2,}", " ", line).strip()
+        if not line or _JUNK_LINE.match(line) or (not out and _HEADER.search(line)):
+            continue
+        out.append(line)
     return out
 
 

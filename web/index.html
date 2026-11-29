@@ -14,13 +14,22 @@
 
 <!-- ============================== songbook ============================== -->
 <main id="home" class="home">
-  <header class="masthead">
+
+  <div class="home-grid">
+  <!-- left: the best-sung songs -->
+  <aside class="top" aria-labelledby="top-title">
+    <h2 id="top-title">Top 10</h2>
+    <ol id="top-list" class="top-list"></ol>
+    <p id="top-empty" class="side-empty">Sing a song to the end and your best ones show up here.</p>
+  </aside>
+
+  <div class="home-head">
+    <header class="masthead">
     <h1 class="wordmark" aria-label="Kairaok">
       <span>K</span><span>ai</span><span>ra</span><span>ok</span>
     </h1>
     <p class="tagline">Paste a song. Sing it tonight.</p>
   </header>
-
   <form id="add-form" class="add" autocomplete="off">
     <div class="add-row">
       <label class="visually-hidden" for="url">YouTube link</label>
@@ -43,11 +52,65 @@
     <p id="add-error" class="form-error" role="alert" hidden></p>
   </form>
 
-  <section class="songbook" aria-labelledby="songbook-title">
-    <h2 id="songbook-title">Songbook</h2>
+  </div>
+
+  <section class="songbook home-main" id="songbook" aria-labelledby="songbook-title">
+    <div class="songbook-head">
+      <h2 id="songbook-title">Songbook</h2>
+      <label class="visually-hidden" for="search">Search the songbook</label>
+      <input id="search" class="search" type="search" placeholder="Search title or artist" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="pick-banner" class="pick-banner" hidden>
+      <p id="pick-text"></p>
+      <button id="pick-cancel" class="btn btn-quiet" type="button">Cancel</button>
+    </div>
     <ol id="song-list" class="song-list"></ol>
+    <p id="no-match" class="empty" hidden></p>
     <p id="empty" class="empty" hidden>Your songbook is empty. Paste a link above and the first song will be ready in a few minutes.</p>
   </section>
+
+  <!-- right: tournament -->
+  <aside class="cup" aria-labelledby="cup-title">
+    <h2 id="cup-title">Tournament</h2>
+
+    <section id="cup-setup">
+      <p class="hint">Everyone sings one duet against everyone else. The two of you pick the song together. Points from every song add up, and the most points wins.</p>
+      <form id="cup-add" class="cup-add" autocomplete="off">
+        <label class="visually-hidden" for="cup-name">Singer's name</label>
+        <input id="cup-name" type="text" maxlength="24" placeholder="Add a singer">
+        <button class="btn" type="submit">Add</button>
+      </form>
+      <ul id="cup-names" class="cup-names"></ul>
+      <button id="cup-start" class="btn btn-primary cup-start" type="button" disabled>Start the tournament</button>
+      <p id="cup-count" class="hint cup-count"></p>
+    </section>
+
+    <section id="cup-live" hidden>
+      <div id="cup-next" class="cup-next">
+        <p id="cup-round" class="cup-round"></p>
+        <p class="cup-vs"><span id="cup-a" class="is-gold"></span><span class="vs">vs</span><span id="cup-b" class="is-violet"></span></p>
+        <p class="hint">Choose a song together. <span id="cup-a2"></span> sings into the first microphone, <span id="cup-b2"></span> into the second.</p>
+        <div class="cup-actions">
+          <button id="cup-pick" class="btn btn-primary" type="button">Choose a song</button>
+          <button id="cup-later" class="btn btn-quiet" type="button">Later</button>
+        </div>
+      </div>
+      <div id="cup-champion" class="cup-champion" hidden>
+        <p class="cup-round">All duets are sung</p>
+        <p id="cup-winner" class="cup-winner"></p>
+      </div>
+      <table class="standings">
+        <thead><tr><th scope="col"><span class="visually-hidden">Place</span></th><th scope="col">Singer</th><th scope="col">Won</th><th scope="col">Points</th></tr></thead>
+        <tbody id="cup-table"></tbody>
+      </table>
+      <details id="cup-played" class="cup-played">
+        <summary id="cup-played-sum">Duets sung</summary>
+        <ol id="cup-results"></ol>
+      </details>
+      <button id="cup-end" class="btn btn-quiet cup-end" type="button">End the tournament</button>
+    </section>
+  </aside>
+  </div>
 </main>
 
 <!-- ================================ stage ================================ -->
@@ -61,8 +124,10 @@
     <div class="score" aria-live="off">
       <span class="score-part">Melody <b id="live-melody">–</b></span>
       <span class="score-part">Rhythm <b id="live-rhythm">–</b></span>
-      <span class="score-label">Score</span>
+      <span id="score-label" class="score-label">Score</span>
+      <span id="name1" class="score-name" hidden></span>
       <span id="score" class="score-value">0</span>
+      <span id="name2" class="score-name score-name-2" hidden></span>
       <span id="score2" class="score-value score-value-2" hidden>0</span>
     </div>
   </header>
@@ -104,7 +169,7 @@
           <span id="mic2-level" class="mic-level mic-level-2" aria-hidden="true"><i></i></span>
         </label>
         <label class="switch"><input id="monitor" type="checkbox"> Hear myself</label>
-        <label>Volume <input id="mic-vol" type="range" min="0" max="1.5" step="0.01"></label>
+        <label>Volume <input id="mic-vol" type="range" min="0" max="2" step="0.01"></label>
         <label>Reverb <input id="reverb" type="range" min="0" max="1" step="0.01"></label>
         <label>Echo <input id="echo" type="range" min="0" max="1" step="0.01"></label>
       </fieldset>
@@ -125,7 +190,7 @@
       <p id="result-detail" class="result-detail"></p>
       <div class="result-actions">
         <button id="again" class="btn btn-primary" type="button">Sing it again</button>
-        <a href="#/" class="btn btn-quiet">Back to the songbook</a>
+        <a href="#/" id="result-back" class="btn btn-quiet">Back to the songbook</a>
       </div>
     </div>
   </div>
@@ -139,6 +204,49 @@
   </form>
 
   <div class="sheet-body">
+    <section>
+      <h3>Lyrics</h3>
+      <div class="ly-now">
+        <p><span class="ly-now-label">Now:</span> <span id="lyrics-source"></span></p>
+        <p id="ly-status" class="ly-status" role="status" hidden></p>
+      </div>
+
+      <h4>Paste the lyrics</h4>
+      <p class="hint">Copy them from any lyrics site. Labels like [Hook: …], links and song suggestions are removed. Your text is always kept: Kairaok listens to the singer to find when each line is sung, and if that fails, it spreads the lines over the sung passages.</p>
+      <label class="stack">
+        <span class="visually-hidden">Lyrics</span>
+        <textarea id="ly-text" rows="7" placeholder="One sung line per row. Text with [00:12.34] times (.lrc) keeps its own timing."></textarea>
+      </label>
+      <div class="sheet-actions">
+        <button id="ly-own" class="btn btn-primary" type="button">Use these lyrics</button>
+        <button id="ly-load" class="btn btn-quiet" type="button">Copy the current lyrics into the box</button>
+      </div>
+
+      <h4>Search online again</h4>
+      <p class="hint">Looks for time-synced lyrics by artist and title. Correct them first if the video title was messy.</p>
+      <div class="add-grid">
+        <label>Artist <input id="ly-artist" type="text"></label>
+        <label>Title <input id="ly-title" type="text"></label>
+      </div>
+      <div class="sheet-actions">
+        <button id="ly-search" class="btn btn-quiet" type="button">Search again</button>
+      </div>
+
+      <h4>Re-time the current lyrics</h4>
+      <p class="hint">Keeps the words and listens to the singer again to find when each one is sung. If all lines are just a little early or late, use “Lyrics appear” under Timing instead.</p>
+      <div class="sheet-actions">
+        <button id="ly-ear" class="btn btn-quiet" type="button">Re-time to the singing</button>
+      </div>
+
+      <details class="ly-last">
+        <summary>No lyrics anywhere?</summary>
+        <p class="hint">Kairaok can ignore all text and write down what it hears the singer sing. Expect mistakes, especially in songs with several languages.</p>
+        <div class="sheet-actions">
+          <button id="ly-transcribe" class="btn btn-quiet" type="button">Write down what is sung</button>
+        </div>
+      </details>
+    </section>
+
     <section>
       <h3>Display</h3>
       <label class="row">Lyrics position
@@ -174,35 +282,6 @@
       <p id="melody-status" class="hint" role="status"></p>
     </section>
 
-    <section>
-      <h3>Lyrics</h3>
-      <p id="lyrics-source" class="hint"></p>
-
-      <h4>Use your own text</h4>
-      <label class="stack">
-        <span class="visually-hidden">Your lyrics</span>
-        <textarea id="ly-text" rows="6" placeholder="Paste the lyrics here, one sung line per row. Plain text is timed by listening to the singer; .lrc text keeps its own times."></textarea>
-      </label>
-      <div class="sheet-actions">
-        <button id="ly-own" class="btn btn-primary" type="button">Use this text</button>
-      </div>
-
-      <h4>Search online</h4>
-      <div class="add-grid">
-        <label>Artist <input id="ly-artist" type="text"></label>
-        <label>Title <input id="ly-title" type="text"></label>
-      </div>
-      <div class="sheet-actions">
-        <button id="ly-search" class="btn btn-quiet" type="button">Find lyrics again</button>
-      </div>
-
-      <h4>Fix the timing</h4>
-      <div class="sheet-actions">
-        <button id="ly-ear" class="btn btn-quiet" type="button">Re-time by ear</button>
-        <button id="ly-transcribe" class="btn btn-quiet" type="button">Write down what is sung</button>
-      </div>
-      <p id="ly-status" class="hint" role="status"></p>
-    </section>
   </div>
 </dialog>
 

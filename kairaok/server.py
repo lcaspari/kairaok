@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import uuid
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -152,7 +153,7 @@ def text_score(song_id: str, audio: UploadFile = File(...), start: float = Form(
     if not texts:
         return {"available": False}
     suffix = Path(audio.filename or "take.webm").suffix[:8] or ".webm"
-    take = d / f"take{suffix}"
+    take = d / f"take-{uuid.uuid4().hex[:8]}{suffix}"   # two singers upload side by side
     try:
         with open(take, "wb") as out:
             while chunk := audio.file.read(1 << 20):
@@ -170,6 +171,7 @@ def text_score(song_id: str, audio: UploadFile = File(...), start: float = Form(
 class ScoreRequest(BaseModel):
     score: int
     accuracy: float = 0.0
+    singer: Optional[str] = None     # who sang it, when known (tournament matches)
 
 
 @app.post("/api/songs/{song_id}/score")
@@ -178,8 +180,48 @@ def save_score(song_id: str, req: ScoreRequest) -> dict:
     best = meta.get("best_score")
     if best is None or req.score > best:
         meta = pipeline.write_meta(song_id, best_score=int(req.score),
-                                   best_accuracy=round(float(req.accuracy), 3))
+                                   best_accuracy=round(float(req.accuracy), 3),
+                                   best_singer=(req.singer or "").strip()[:40] or None)
     return {"best_score": meta.get("best_score"), "is_best": meta.get("best_score") == req.score}
+
+
+# ------------------------------------------------------------------ tournament
+# The browser runs the tournament; the server only keeps it, so a reload or a
+# restart does not lose the standings.
+
+TOURNAMENT_MAX_BYTES = 200_000
+
+
+def _tournament_path() -> Path:
+    return config.LIBRARY / "tournament.json"
+
+
+@app.get("/api/tournament")
+def get_tournament() -> dict:
+    p = _tournament_path()
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@app.put("/api/tournament")
+async def put_tournament(request: Request) -> dict:
+    body = await request.body()
+    if len(body) > TOURNAMENT_MAX_BYTES:
+        raise HTTPException(413, "Tournament is too large")
+    try:
+        data = json.loads(body or b"{}")
+    except ValueError:
+        raise HTTPException(400, "Not valid JSON")
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Expected an object")
+    p = _tournament_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+    return {"ok": True}
 
 
 @app.delete("/api/songs/{song_id}")

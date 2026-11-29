@@ -74,6 +74,51 @@ def test_reconcile():
     assert n2[-1]["end"] <= 13.0 + 0.36                                                   # tail trimmed
     assert notes[1]["end"] == 16.0 and lines[0]["words"][0]["start"] == 10.05            # inputs untouched
 
+def test_reconcile_keeps_long_singing_without_lyrics():
+    from kairaok import sync
+    line = {"start": 10.0, "end": 11.0, "text": "one", "words": [{"start": 10.0, "end": 11.0, "text": "one"}]}
+    notes = [{"start": 10.0, "end": 11.0, "midi": 60},
+             {"start": 30.0, "end": 30.5, "midi": 62},                       # short ad-lib: dropped
+             *[{"start": 50.0 + k, "end": 50.8 + k, "midi": 64} for k in range(6)]]  # 6 s of singing: kept
+    out, _ = sync.reconcile(notes, [line], True)
+    starts = [n["start"] for n in out]
+    assert 30.0 not in starts and starts.count(50.0) == 1 and len([s for s in starts if s >= 50]) == 6, starts
+    out, _ = sync.reconcile(notes, [line], True, trim=False)               # lyrics by ear: keep everything
+    assert len(out) == len(notes)
+
+def test_place_by_singing():
+    from kairaok import sync
+    notes = [{"start": 5.0 + k * 0.5, "end": 5.4 + k * 0.5, "midi": 60} for k in range(8)] + \
+            [{"start": 20.0 + k * 0.5, "end": 20.4 + k * 0.5, "midi": 60} for k in range(8)]
+    lines = sync.place_by_singing(["la la la la", "na na na na"], notes, 60.0)
+    assert [round(l["start"], 1) for l in lines] == [5.0, 20.0], lines             # one line per sung phrase
+    assert all(l["words"] for l in lines) and lines[0]["end"] <= 9.0
+
+def test_pasted_lyrics_cleanup():
+    from kairaok.lyrics import plain_to_texts
+    text = """12 ContributorsSummer of My Life Lyrics
+[Songtext zu „Summer of My Life“]
+
+[Intro: Ezhel]
+Oh, KOAL, SLS, ja
+[İyi kafam her zaman, always, immer](https://genius.com/17856765/x/Iyi-kafam) (Ja)
+You might also like
+[BLUE](https://genius.com/Billie-eilish-blue-lyrics)
+[denshi](https://ads.genius.app/v/c?t=abc)
+[Hook: Yung Kafa & Gringo]
+Lenk' die Yacht auf dem Bosporus (Auf dem Bosporus)
+I write these lyrics
+Last line [?] here
+3Embed"""
+    assert plain_to_texts(text) == [
+        "Oh, KOAL, SLS, ja",
+        "İyi kafam her zaman, always, immer (Ja)",
+        "Lenk' die Yacht auf dem Bosporus (Auf dem Bosporus)",
+        "I write these lyrics",
+        "Last line here",
+    ], plain_to_texts(text)
+    assert plain_to_texts("[Chorus]\nla la\n(Verse 2)\nhey") == ["la la", "hey"]
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

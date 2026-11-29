@@ -141,8 +141,25 @@ earlier or later.
 It can be a separate microphone or "input 2" of the same audio interface (the
 first singer then uses input 1 only). The first voice is drawn in gold, the
 second in violet, each with its own score; note bars show gold's hits in the
-upper half and violet's in the lower half. The Lyrics check listens to the
-first microphone only.
+upper half and violet's in the lower half. The Lyrics check records each
+microphone on its own (with a shared interface, only that singer's input) and
+shows both results, gold first. When you split the verses between you, each
+gets only part of the lyrics right, so expect lower Lyrics shares in a duet.
+
+**Songbook**: type in the search box above the list to filter by title or
+artist (case and accents do not matter; press `/` to jump there). The **Top 10**
+on the left lists your best-sung songs, with the singer's name when it came from
+a tournament duet.
+
+**Tournament**: on the right, add the names of everyone who wants to sing and
+start. Everyone sings one duet against everyone else (4 singers make 6 duets).
+For the duet that is up, press "Choose a song", pick one together in the
+songbook and press "Sing the duet": the first name sings into the first
+microphone (gold), the second into the second microphone (violet). Each
+singer's score from that song goes to their points; the table ranks by points,
+then by duets won. "Later" moves a duet to the back of the queue. The
+tournament is saved in `library/tournament.json`, so a reload or restart does
+not lose it.
 
 **Lyrics position**: under "Timing and lyrics" you can show the lyrics below the
 notes, above them, or word by word on the notes themselves.
@@ -188,6 +205,7 @@ web/
   index.html, style.css
   js/app.js     songbook
   js/stage.js   playback, note highway, lyrics, scoring
+  js/tournament.js  the tournament: names, duets, standings
   js/mic.js     microphone and effect chain
   js/pitch.js   live pitch detection (YIN)
 tests/

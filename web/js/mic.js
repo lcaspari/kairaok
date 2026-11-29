@@ -1,9 +1,19 @@
 // Microphone: capture, karaoke vocal effect chain, and live pitch.
 //
-//   mic -> rumble filter -> [pitch detector]
-//                        -> compressor -> presence EQ -+-> dry -----------+
-//                                                      +-> reverb --------+-> volume -> monitor -> speakers
-//                                                      +-> echo (delay) --+
+//   mic -> rumble filter -> leveller -> [pitch detector]
+//                                    -> [recording tap: this singer's voice, for the lyrics check]
+//                        -> second rumble filter -> mud cut -> noise gate -> compressor -> make-up gain
+//                        -> presence EQ -> air -+-> dry -----------+
+//                                               +-> reverb --------+-> volume -> monitor -> output bus
+//                                               +-> echo (delay) --+
+//
+// The output bus (in stage.js) adds voice and music and has the one limiter,
+// so the sum of both can never clip.
+//
+// The chain adds about 10 dB of gain, so the interface input can stay moderate.
+// The noise gate keeps that gain from lifting hiss and room noise between phrases. Pitch detection has its
+// own leveller (gain plus a gentle compressor, no EQ), so it works the same
+// however far the interface input is turned up.
 
 import { createDetector, hzToMidi } from "./pitch.js";
 
@@ -43,9 +53,18 @@ export class Mic {
 
     this.highpass = new BiquadFilterNode(ctx, { type: "highpass", frequency: 90, Q: 0.7 });
     this.analyser = new AnalyserNode(ctx, { fftSize: SIZE, smoothingTimeConstant: 0 });
-    this.comp = new DynamicsCompressorNode(ctx, { threshold: -24, knee: 18, ratio: 4, attack: 0.005, release: 0.18 });
-    this.presence = new BiquadFilterNode(ctx, { type: "peaking", frequency: 3200, Q: 0.9, gain: 3 });
-    this.air = new BiquadFilterNode(ctx, { type: "highshelf", frequency: 9000, gain: 2 });
+    this.levelGain = new GainNode(ctx, { gain: 4 });                   // +12 dB
+    this.leveller = new DynamicsCompressorNode(ctx, { threshold: -30, knee: 12, ratio: 3, attack: 0.005, release: 0.2 });
+    // what you hear: a steeper low cut (24 dB per octave with the first filter)
+    // and a dip in the low mids, where a close microphone sounds boomy and muddy
+    this.lowcut = new BiquadFilterNode(ctx, { type: "highpass", frequency: 130, Q: 0.6 });
+    this.mud = new BiquadFilterNode(ctx, { type: "peaking", frequency: 250, Q: 0.8, gain: -4.5 });
+    this.gateSlot = new GainNode(ctx, { gain: 1 });                    // the gate goes in here once loaded
+    this.preGain = new GainNode(ctx, { gain: 2.5 });                   // +8 dB into the compressor
+    this.comp = new DynamicsCompressorNode(ctx, { threshold: -26, knee: 10, ratio: 3.5, attack: 0.004, release: 0.14 });
+    this.makeup = new GainNode(ctx, { gain: 1.25 });                   // +2 dB back after compressing
+    this.presence = new BiquadFilterNode(ctx, { type: "peaking", frequency: 3400, Q: 0.9, gain: 4 });
+    this.air = new BiquadFilterNode(ctx, { type: "highshelf", frequency: 10000, gain: 3 });
 
     this.dry = new GainNode(ctx, { gain: 1 });
     this.reverb = new ConvolverNode(ctx, { buffer: makeImpulse(ctx) });
@@ -56,15 +75,37 @@ export class Mic {
     this.echoGain = new GainNode(ctx, { gain: 0.15 });
     this.volume = new GainNode(ctx, { gain: 1 });
     this.monitor = new GainNode(ctx, { gain: 0 });
+    // This singer's voice alone (their input only, no effects), for the lyrics check.
+    // Unlike the raw device stream, it holds just the chosen input of a shared interface.
+    this.tap = new MediaStreamAudioDestinationNode(ctx, { channelCount: 1 });
 
     this.mono.connect(this.highpass);
-    this.highpass.connect(this.analyser);
-    this.highpass.connect(this.comp).connect(this.presence).connect(this.air);
+    this.highpass.connect(this.levelGain).connect(this.leveller);
+    this.leveller.connect(this.analyser);
+    this.leveller.connect(this.tap);
+    this.highpass.connect(this.lowcut).connect(this.mud).connect(this.gateSlot).connect(this.preGain)
+      .connect(this.comp).connect(this.makeup).connect(this.presence).connect(this.air);
     this.air.connect(this.dry).connect(this.volume);
     this.air.connect(this.reverb).connect(this.reverbGain).connect(this.volume);
     this.air.connect(this.delay).connect(this.echoTone).connect(this.echoGain).connect(this.volume);
     this.echoTone.connect(this.feedback).connect(this.delay);
     this.volume.connect(this.monitor).connect(output);
+    Mic.loadGate(ctx).then((ok) => {
+      if (!ok) return;                              // without the gate the voice still works
+      this.gate = new AudioWorkletNode(ctx, "kairaok-gate", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
+      this.gateSlot.disconnect();
+      this.gateSlot.connect(this.gate).connect(this.preGain);
+    });
+  }
+
+  static loadGate(ctx) {
+    if (!ctx.audioWorklet) return Promise.resolve(false);
+    Mic._gates ||= new WeakMap();
+    if (!Mic._gates.has(ctx)) {
+      Mic._gates.set(ctx, ctx.audioWorklet.addModule(new URL("./gate-worklet.js", import.meta.url))
+        .then(() => true, () => false));
+    }
+    return Mic._gates.get(ctx);
   }
 
   // Which input of the device to listen to: "sum" (all of them), 0 or 1.
@@ -99,6 +140,9 @@ export class Mic {
     this.active = true;
     return this.stream.getAudioTracks()[0]?.getSettings().deviceId || "";
   }
+
+  // stream to record for the lyrics check (stays the same when the device changes)
+  get recordStream() { return this.tap.stream; }
 
   stop() {
     if (this.source) this.source.disconnect();
