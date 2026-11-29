@@ -3,7 +3,7 @@
 //   mic -> rumble filter -> leveller -> [pitch detector]
 //                                    -> [recording tap: this singer's voice, for the lyrics check]
 //                        -> second rumble filter -> mud cut -> noise gate -> compressor -> make-up gain
-//                        -> presence EQ -> air -+-> dry -----------+
+//                        -> de-esser -> presence EQ -> air -+-> dry -----------+
 //                                               +-> reverb --------+-> volume -> monitor -> output bus
 //                                               +-> echo (delay) --+
 //
@@ -63,6 +63,7 @@ export class Mic {
     this.preGain = new GainNode(ctx, { gain: 2.5 });                   // +8 dB into the compressor
     this.comp = new DynamicsCompressorNode(ctx, { threshold: -26, knee: 10, ratio: 3.5, attack: 0.004, release: 0.14 });
     this.makeup = new GainNode(ctx, { gain: 1.25 });                   // +2 dB back after compressing
+    this.deessSlot = new GainNode(ctx, { gain: 1 });                   // the de-esser goes in here once loaded
     this.presence = new BiquadFilterNode(ctx, { type: "peaking", frequency: 3400, Q: 0.9, gain: 4 });
     this.air = new BiquadFilterNode(ctx, { type: "highshelf", frequency: 10000, gain: 3 });
 
@@ -84,7 +85,7 @@ export class Mic {
     this.leveller.connect(this.analyser);
     this.leveller.connect(this.tap);
     this.highpass.connect(this.lowcut).connect(this.mud).connect(this.gateSlot).connect(this.preGain)
-      .connect(this.comp).connect(this.makeup).connect(this.presence).connect(this.air);
+      .connect(this.comp).connect(this.makeup).connect(this.deessSlot).connect(this.presence).connect(this.air);
     this.air.connect(this.dry).connect(this.volume);
     this.air.connect(this.reverb).connect(this.reverbGain).connect(this.volume);
     this.air.connect(this.delay).connect(this.echoTone).connect(this.echoGain).connect(this.volume);
@@ -95,6 +96,9 @@ export class Mic {
       this.gate = new AudioWorkletNode(ctx, "kairaok-gate", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
       this.gateSlot.disconnect();
       this.gateSlot.connect(this.gate).connect(this.preGain);
+      this.deesser = new AudioWorkletNode(ctx, "kairaok-deesser", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
+      this.deessSlot.disconnect();
+      this.deessSlot.connect(this.deesser).connect(this.presence);
     });
   }
 
