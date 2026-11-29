@@ -1,7 +1,7 @@
 // Microphone: capture, karaoke vocal effect chain, and live pitch.
 //
-//   mic -> rumble filter -> leveller -> [pitch detector]
-//                                    -> [recording tap: this singer's voice, for the lyrics check]
+//   mic -> rumble filter -> +12 dB -> [pitch detector]
+//                                  -> peak limiter -> [recording tap: this singer's voice, for the lyrics check]
 //                        -> second rumble filter -> mud cut -> noise gate -> compressor -> make-up gain
 //                        -> de-esser -> presence EQ -> air -+-> dry -----------+
 //                                               +-> reverb --------+-> volume -> monitor -> output bus
@@ -11,9 +11,9 @@
 // so the sum of both can never clip.
 //
 // The chain adds about 10 dB of gain, so the interface input can stay moderate.
-// The noise gate keeps that gain from lifting hiss and room noise between phrases. Pitch detection has its
-// own leveller (gain plus a gentle compressor, no EQ), so it works the same
-// however far the interface input is turned up.
+// The noise gate keeps that gain from lifting hiss and room noise between phrases.
+// Pitch detection gets the voice boosted by 12 dB but otherwise untouched (no
+// compression, no EQ, no gate), so it also works with the interface turned down.
 
 import { createDetector, hzToMidi } from "./pitch.js";
 
@@ -54,7 +54,8 @@ export class Mic {
     this.highpass = new BiquadFilterNode(ctx, { type: "highpass", frequency: 90, Q: 0.7 });
     this.analyser = new AnalyserNode(ctx, { fftSize: SIZE, smoothingTimeConstant: 0 });
     this.levelGain = new GainNode(ctx, { gain: 4 });                   // +12 dB
-    this.leveller = new DynamicsCompressorNode(ctx, { threshold: -30, knee: 12, ratio: 3, attack: 0.005, release: 0.2 });
+    // the lyrics recording gets the same boost; this only catches peaks so it cannot clip
+    this.tapLimiter = new DynamicsCompressorNode(ctx, { threshold: -3, knee: 0, ratio: 20, attack: 0.002, release: 0.1 });
     // what you hear: a steeper low cut (24 dB per octave with the first filter)
     // and a dip in the low mids, where a close microphone sounds boomy and muddy
     this.lowcut = new BiquadFilterNode(ctx, { type: "highpass", frequency: 130, Q: 0.6 });
@@ -81,9 +82,9 @@ export class Mic {
     this.tap = new MediaStreamAudioDestinationNode(ctx, { channelCount: 1 });
 
     this.mono.connect(this.highpass);
-    this.highpass.connect(this.levelGain).connect(this.leveller);
-    this.leveller.connect(this.analyser);
-    this.leveller.connect(this.tap);
+    this.highpass.connect(this.levelGain);
+    this.levelGain.connect(this.analyser);
+    this.levelGain.connect(this.tapLimiter).connect(this.tap);
     this.highpass.connect(this.lowcut).connect(this.mud).connect(this.gateSlot).connect(this.preGain)
       .connect(this.comp).connect(this.makeup).connect(this.deessSlot).connect(this.presence).connect(this.air);
     this.air.connect(this.dry).connect(this.volume);
