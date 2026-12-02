@@ -92,7 +92,7 @@ export async function open(songId, opts = {}) {
     who: [0, 1].map(() => ({ trail: [], lastVoiceT: null, wasSound: false, sang: false })),
     lineKey: "", wordEls: [], lyricsOffset: loadOffset(songId),
     finished: false,
-    takes: [null, null],             // per singer: microphone recording for the lyrics check
+    check: freshCheck(),             // lyrics check, line by line
   });
 
   $("loading").hidden = false;
@@ -102,6 +102,8 @@ export async function open(songId, opts = {}) {
   $("seek").disabled = true;
   $("score").textContent = "0";
   $("score2").textContent = "0";
+  for (const id of ["live-melody", "live-rhythm", "live-lyrics"]) $(id).textContent = "–";
+  $("live-lyrics").title = "";
   showPlayers();
   $("again").hidden = false;
   $("result-back").textContent = "Back to the songbook";
@@ -168,7 +170,6 @@ function lyricsSummary(ly) {
 export function close() {
   cancelAnimationFrame(raf);
   if (!S) return;
-  discardTake();
   stopSources();
   for (const m of mics) m.stop();
   if ($("settings").open) $("settings").close();
@@ -213,7 +214,11 @@ async function play() {
   S.sources[1].onended = () => { if (S === state && S.playing) finish(); };
   S.t0 = when - from;
   S.playing = true;
-  recordTake();
+  // lines that already started cannot be checked as a whole
+  S.check.since = when + voiceDelay();
+  const lines = S.song?.lyrics.lines || [];
+  S.check.next = lines.findIndex((l) => l.start + S.lyricsOffset - CHECK_BEFORE >= from);
+  if (S.check.next < 0) S.check.next = lines.length;
   for (const w of S.who) w.lastVoiceT = null;
   $("play").textContent = "Pause";
   $("play").setAttribute("aria-label", "Pause");
@@ -224,7 +229,6 @@ function pause() {
   S.pausedAt = clamp(songTime(), 0, S.duration);
   stopSources();
   S.playing = false;
-  for (const tk of S.takes) if (tk?.rec.state === "recording") tk.rec.pause();
   $("play").textContent = "Play";
   $("play").setAttribute("aria-label", "Play");
 }
@@ -246,6 +250,12 @@ function seek(t) {
     }
   }
   for (const w of S.who) w.trail = w.trail.filter((p) => p.t <= S.pausedAt);
+  // lines ahead will be sung again: forget their lyrics results
+  const lines = S.song?.lyrics.lines || [];
+  for (const done of S.check.done) {
+    for (const idx of [...done.keys()]) if (lines[idx].end + S.lyricsOffset > S.pausedAt) done.delete(idx);
+  }
+  S.check.queue = S.check.queue.filter((j) => j.b < S.pausedAt);
   if (was) play();
 }
 
@@ -255,7 +265,8 @@ function restart() {
   S.sang = false;
   for (const w of S.who) { w.trail = []; w.sang = false; }
   for (const n of S.notes) n.s = fresh();
-  discardTake();
+  S.check = freshCheck();
+  $("live-lyrics").textContent = "–";
   $("result").hidden = true;
 }
 
@@ -392,7 +403,6 @@ async function finish() {
     $("result-rank").textContent = "That's the song";
     $("result-score").parentElement.hidden = true;
     $("result-parts").hidden = true;
-    discardTake();
     $("result-detail").textContent = S.players && mic?.active
       ? "Nobody was heard, so this duet does not count yet. Sing it again or pick another song."
       : mic?.active
@@ -409,7 +419,7 @@ async function finish() {
     $("result-parts").hidden = false;
     $("part-melody").textContent = two ? `${pct(p.melody)} : ${pct(q.melody)}` : pct(p.melody);
     $("part-rhythm").textContent = two ? `${pct(p.rhythm)} : ${pct(q.rhythm)}` : pct(p.rhythm);
-    checkText(two ? [0, 1] : [0]);                  // fills in "Lyrics" when the server has listened
+    showLyricsResult(two ? [0, 1] : [0]);           // the last lines may still be checked
     let detail = two ? `${singer(0)} on the left, ${singer(1)} on the right.`
       : `You hit ${Math.round(accuracy * 100)}% of the notes' total length.`;
     const mq = describeMelody(S.song?.melody_quality);
@@ -691,6 +701,7 @@ function frame() {
         const sc2 = String(score(1).toLocaleString("en-US"));
         if ($("score2").textContent !== sc2) $("score2").textContent = sc2;
       }
+      if (S.playing) checkLines();
       if (S.playing && (S.frameNo = (S.frameNo || 0) + 1) % 20 === 0) {
         const p = S.who[0].sang ? parts(0, heard) : { melody: null, rhythm: null };
         $("live-melody").textContent = pct(p.melody);
@@ -745,7 +756,6 @@ async function startMic(deviceId = settings.micDevice) {
     select2.value = settings.mic2;
     saveSettings();
     await startMic2();
-    recordTake();                                   // turned on during the song: record from here
     if ($("notice").dataset.kind === "mic") showNotice("");
   } catch (err) {
     mic2.stop();
@@ -769,7 +779,6 @@ async function startMic2() {
   try {
     await mic2.start(choice.deviceId, settings.speakerMode, choice.channel, true);
     if (!S) mic2.stop();
-    else recordTake();                              // joined during the song: record from here
   } catch {
     settings.mic2 = "";
     $("mic2-device").value = "";
@@ -955,66 +964,105 @@ async function redoLyrics(mode) {
   }
 }
 
-// ---- a recording of each singer's microphone, checked against the lyrics after the song
+// ------------------------------------------------------------ lyrics check
+// After each lyric line, the singer's voice during that line is sent to the
+// server, which judges how clearly each expected word was sung compared with
+// the original singer (kairaok/diction.py). The results add up to "Lyrics".
 
-function recordTake() {
-  if (!S?.playing || !window.MediaRecorder || !S.song?.lyrics.lines.length) return;
-  mics.forEach((m, k) => {
-    const tk = S.takes[k];
-    if (tk) { if (tk.rec.state === "paused") tk.rec.resume(); return; }
-    if (!m.active) return;
-    try {
-      const rec = new MediaRecorder(m.recordStream, { audioBitsPerSecond: 64000 });
-      const take = { rec, chunks: [], from: songTime() };
-      rec.ondataavailable = (e) => { if (e.data.size) take.chunks.push(e.data); };
-      rec.start(1000);
-      S.takes[k] = take;
-    } catch { S.takes[k] = null; }
-  });
+const CHECK_BEFORE = 0.4, CHECK_AFTER = 0.6;     // seconds around a line that are sent
+
+function freshCheck() {
+  return { next: 0, since: Infinity, queue: [], busy: false, done: [new Map(), new Map()], off: null };
 }
 
-function discardTake() {
-  if (!S) return;
-  for (const tk of S.takes) {
-    try { if (tk && tk.rec.state !== "inactive") tk.rec.stop(); } catch { /* already stopped */ }
+// Line windows are in song time; the voice for song time s arrives at audio
+// clock time s + t0 + output latency + microphone delay.
+function voiceDelay() {
+  return (ctx.outputLatency || ctx.baseLatency || 0) + settings.micDelay / 1000;
+}
+
+function checkLines(flush = false) {
+  const c = S.check, lines = S.song?.lyrics.lines || [];
+  if (c.off || !lines.length || S.t0 == null) return;
+  const delay = voiceDelay(), now = songTime();
+  while (c.next < lines.length) {
+    const l = lines[c.next];
+    const a = l.start + S.lyricsOffset - CHECK_BEFORE, b = l.end + S.lyricsOffset + CHECK_AFTER;
+    if (!flush && now < b + delay + 0.15) break;    // not all of it has arrived yet
+    const from = a + S.t0 + delay, to = b + S.t0 + delay;
+    if (from >= c.since && a < S.duration) {          // sung without a pause or jump in between
+      mics.forEach((m, k) => {
+        if (!m.active || (k === 1 && !S.players && !S.who[1].sang)) return;
+        const pcm = m.audioBetween(from, to);
+        if (pcm) c.queue.push({ k, idx: c.next, a, b, pcm });
+      });
+    }
+    c.next++;
   }
-  S.takes = [null, null];
+  runChecks(S);
 }
 
-// Send one singer's take to the server; resolves to a share (0..1) or null.
-async function scoreTake(state, take) {
-  const rec = take.rec;
-  await new Promise((resolve) => { rec.onstop = resolve; rec.state === "inactive" ? resolve() : rec.stop(); });
-  const blob = new Blob(take.chunks, { type: rec.mimeType || "audio/webm" });
-  if (!blob.size) return null;
-  const form = new FormData();
-  form.append("audio", blob, /mp4|aac/.test(blob.type) ? "take.mp4" : "take.webm");
-  form.append("start", String(take.from || 0));
-  const res = await (await fetch(`/api/songs/${state.id}/text-score`, { method: "POST", body: form })).json();
-  if (!res.available) state.textUnavailable = true;
-  return res.available && res.score !== null ? res.score : null;
+async function toPcm16(samples, rate) {
+  const n = Math.ceil((samples.length * 16000) / rate);
+  const off = new OfflineAudioContext(1, Math.max(1, n), 16000);
+  const buf = off.createBuffer(1, samples.length, rate);
+  buf.copyToChannel(samples, 0);
+  const src = new AudioBufferSourceNode(off, { buffer: buf });
+  src.connect(off.destination);
+  src.start();
+  const out = (await off.startRendering()).getChannelData(0);
+  const pcm = new Int16Array(out.length);
+  for (let i = 0; i < out.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(out[i] * 32767)));
+  return pcm;
 }
 
-// singers: which singers to check (index 0 = gold, 1 = violet)
-async function checkText(singers) {
+async function runChecks(state) {
+  const c = state.check;
+  if (c.busy) return;
+  c.busy = true;
+  while (c.queue.length && S === state && !c.off) {
+    const job = c.queue.shift();
+    try {
+      const body = await toPcm16(job.pcm, ctx.sampleRate);
+      const q = `start=${job.a.toFixed(3)}&end=${job.b.toFixed(3)}&rate=16000`;
+      const res = await fetch(`/api/songs/${state.id}/lines/${job.idx}/check?${q}`, {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body,
+      });
+      const r = await res.json();
+      if (!r.available) {
+        c.off = r.reason || "The lyrics check is not available.";
+        $("live-lyrics").title = c.off;
+        break;
+      }
+      c.done[job.k].set(job.idx, { judged: r.judged, clear: r.clear });
+      if (job.k === 0) $("live-lyrics").textContent = pct(lyricsShare(0));
+    } catch { /* this line is skipped */ }
+  }
+  c.busy = false;
+}
+
+/** Share of the judged words this singer sang clearly, or null. */
+function lyricsShare(k) {
+  let judged = 0, clear = 0;
+  for (const r of S.check.done[k].values()) { judged += r.judged; clear += r.clear; }
+  return judged ? clear / judged : null;
+}
+
+// After the song: wait for the last lines, then show the final value(s).
+async function showLyricsResult(singers) {
   const out = $("part-text");
   const state = S;
-  out.classList.remove("is-pending");
   out.title = "";
-  const takes = singers.map((k) => state.takes[k]);
-  state.takes = [null, null];
-  if (!takes.some(Boolean)) { out.textContent = "–"; return; }
-  out.textContent = "listening…";
+  checkLines(true);
+  out.textContent = "checking…";
   out.classList.add("is-pending");
-  // one after the other: the server checks them in turn anyway
-  const shares = [];
-  for (const take of takes) {
-    try { shares.push(take ? await scoreTake(state, take) : null); } catch { shares.push(null); }
+  for (let waited = 0; waited < 30000 && (state.check.busy || state.check.queue.length); waited += 250) {
+    await new Promise((r) => setTimeout(r, 250));
     if (S !== state) return;
   }
   out.classList.remove("is-pending");
-  out.textContent = shares.map((v) => (v === null ? "–" : pct(v))).join(" : ");
-  if (state.textUnavailable) out.title = "Needs WhisperX; not available right now.";
+  out.textContent = singers.map((k) => pct(lyricsShare(k))).join(" : ");
+  if (state.check.off) out.title = state.check.off;
 }
 
 async function redoMelody() {

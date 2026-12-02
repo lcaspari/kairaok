@@ -183,10 +183,13 @@ notes, above them, or word by word on the notes themselves.
 
 **Score parts**: next to the total you get *Melody* (while you were singing, how
 often you were on pitch), *Rhythm* (did you come in on time for each note and
-stay with it) and, after the song, *Lyrics* (WhisperX listens to a recording of
-your microphone and counts how many of the words it recognises; the recording is
-deleted right after). The lyrics check takes a little while and is only
-meaningful with headphones, otherwise it also hears the original singer.
+stay with it) and *Lyrics* (how many of the words you sang clearly). Lyrics is
+checked line by line while you sing: right after each line, your voice during
+that line goes to the speech model WhisperX uses for timing lyrics, which
+judges how clearly each expected word can be heard, compared with the original
+singer at the same moment. Words the original singer does not pronounce clearly
+either are not judged. Nothing is stored. Use headphones: over speakers the
+microphone also hears the original singer.
 
 **Score**: every note counts by its length. You get its full value for holding
 the right pitch (within one semitone, any octave) for 85% of it. 10,000 is a
@@ -204,6 +207,7 @@ Environment variables, set before `./run.sh`:
 | `KAIRAOK_SYNC_TOLERANCE` | `3.0` | seconds a synced lyrics file may differ in length and still be trusted |
 | `KAIRAOK_PORT` | `8642` | port of the local page |
 | `KAIRAOK_LIBRARY` | `./library` | where songs are stored |
+| `KAIRAOK_LYRICS_LOG` | `0` | `1` writes the raw per-word values of the lyrics check (no audio) to `library/<song id>/lyrics-check.jsonl` |
 
 ## Code map
 
@@ -215,7 +219,8 @@ kairaok/
   separate.py   Demucs
   analysis.py   beats, pitch tracking, notes
   lyrics.py     LRCLIB search, LRC parsing, line and word shaping
-  align.py      WhisperX: transcribe, refine, map text onto what was heard, check sung text
+  align.py      WhisperX: transcribe, refine, map text onto what was heard
+  diction.py    lyrics check: how clearly each word of a sung line was pronounced
   sync.py       fits notes and lyric timing to each other
   doctor.py     install check
 web/

@@ -119,3 +119,36 @@ class DeEsser extends AudioWorkletProcessor {
 }
 
 registerProcessor("kairaok-deesser", DeEsser);
+
+// Capture: hands this singer's voice to the page in blocks of 4096 samples,
+// each with the audio clock time of its first sample, for the lyrics check.
+
+class Capture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buf = new Float32Array(4096);
+    this.n = 0;
+    this.t = 0;
+  }
+
+  process(inputs, outputs) {
+    const input = inputs[0][0];
+    if (outputs[0][0]) outputs[0][0].fill(0);
+    if (!input) return true;
+    let i = 0;
+    while (i < input.length) {
+      if (this.n === 0) this.t = currentTime + i / sampleRate;
+      const take = Math.min(input.length - i, this.buf.length - this.n);
+      this.buf.set(input.subarray(i, i + take), this.n);
+      this.n += take; i += take;
+      if (this.n === this.buf.length) {
+        this.port.postMessage({ t: this.t, data: this.buf }, [this.buf.buffer]);
+        this.buf = new Float32Array(4096);
+        this.n = 0;
+      }
+    }
+    return true;
+  }
+}
+
+registerProcessor("kairaok-capture", Capture);

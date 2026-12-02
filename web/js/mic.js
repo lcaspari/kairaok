@@ -1,7 +1,7 @@
 // Microphone: capture, karaoke vocal effect chain, and live pitch.
 //
 //   mic -> rumble filter -> +12 dB -> [pitch detector]
-//                                  -> peak limiter -> [recording tap: this singer's voice, for the lyrics check]
+//                                  -> peak limiter -> [capture: the last 40 s of this singer's voice, for the lyrics check]
 //                        -> second rumble filter -> mud cut -> noise gate -> compressor -> make-up gain
 //                        -> de-esser -> presence EQ -> air -+-> dry -----------+
 //                                               +-> reverb --------+-> volume -> monitor -> output bus
@@ -18,6 +18,7 @@
 import { createDetector, hzToMidi } from "./pitch.js";
 
 const SIZE = 2048;
+const KEEP_SECONDS = 40;  // how much of the voice is kept for the lyrics check
 
 function makeImpulse(ctx, seconds = 2.2, decay = 2.6) {
   // a synthetic hall: stereo noise that fades out
@@ -65,6 +66,7 @@ export class Mic {
     this.comp = new DynamicsCompressorNode(ctx, { threshold: -26, knee: 10, ratio: 3.5, attack: 0.004, release: 0.14 });
     this.makeup = new GainNode(ctx, { gain: 1.25 });                   // +2 dB back after compressing
     this.deessSlot = new GainNode(ctx, { gain: 1 });                   // the de-esser goes in here once loaded
+    this.deessOn = true;
     this.presence = new BiquadFilterNode(ctx, { type: "peaking", frequency: 3400, Q: 0.9, gain: 4 });
     this.air = new BiquadFilterNode(ctx, { type: "highshelf", frequency: 10000, gain: 3 });
 
@@ -77,14 +79,16 @@ export class Mic {
     this.echoGain = new GainNode(ctx, { gain: 0.15 });
     this.volume = new GainNode(ctx, { gain: 1 });
     this.monitor = new GainNode(ctx, { gain: 0 });
-    // This singer's voice alone (their input only, no effects), for the lyrics check.
-    // Unlike the raw device stream, it holds just the chosen input of a shared interface.
-    this.tap = new MediaStreamAudioDestinationNode(ctx, { channelCount: 1 });
+    // This singer's voice alone (their input only, no effects) is kept for the
+    // last 40 seconds, so each sung line can be checked against its lyrics.
+    this.captured = [];                             // [{ t: audio clock time of first sample, data }]
+    this.silent = new GainNode(ctx, { gain: 0 });   // keeps the capture running without being heard
+    this.silent.connect(output);
 
     this.mono.connect(this.highpass);
     this.highpass.connect(this.levelGain);
     this.levelGain.connect(this.analyser);
-    this.levelGain.connect(this.tapLimiter).connect(this.tap);
+    this.levelGain.connect(this.tapLimiter);
     this.highpass.connect(this.lowcut).connect(this.mud).connect(this.gateSlot).connect(this.preGain)
       .connect(this.comp).connect(this.makeup).connect(this.deessSlot).connect(this.presence).connect(this.air);
     this.air.connect(this.dry).connect(this.volume);
@@ -98,8 +102,11 @@ export class Mic {
       this.gateSlot.disconnect();
       this.gateSlot.connect(this.gate).connect(this.preGain);
       this.deesser = new AudioWorkletNode(ctx, "kairaok-deesser", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
-      this.deessSlot.disconnect();
-      this.deessSlot.connect(this.deesser).connect(this.presence);
+      this.deesser.connect(this.presence);
+      this.routeDeess();
+      this.capture = new AudioWorkletNode(ctx, "kairaok-capture", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
+      this.capture.port.onmessage = (e) => this.keep(e.data);
+      this.tapLimiter.connect(this.capture).connect(this.silent);
     });
   }
 
@@ -146,8 +153,36 @@ export class Mic {
     return this.stream.getAudioTracks()[0]?.getSettings().deviceId || "";
   }
 
-  // stream to record for the lyrics check (stays the same when the device changes)
-  get recordStream() { return this.tap.stream; }
+  keep(block) {
+    if (!this.active) return;
+    this.captured.push(block);
+    const oldest = block.t - KEEP_SECONDS;
+    while (this.captured.length && this.captured[0].t < oldest) this.captured.shift();
+  }
+
+  /** This singer's voice between two audio clock times, or null if it was not
+   *  all captured (microphone off for part of it). */
+  audioBetween(from, to) {
+    const sr = this.ctx.sampleRate;
+    const blocks = this.captured;
+    if (!blocks.length || blocks[0].t > from + 0.05) return null;
+    const last = blocks[blocks.length - 1];
+    if (last.t + last.data.length / sr < to - 0.05) return null;
+    const out = new Float32Array(Math.max(0, Math.round((to - from) * sr)));
+    for (const b of blocks) {
+      const start = Math.round((b.t - from) * sr);          // where this block lands in the output
+      if (start >= out.length || start + b.data.length <= 0) continue;
+      const a = Math.max(0, -start), z = Math.min(b.data.length, out.length - start);
+      out.set(b.data.subarray(a, z), start + a);
+    }
+    return out;
+  }
+
+  routeDeess() {
+    if (!this.deesser) return;                      // not loaded: the voice goes straight on
+    this.deessSlot.disconnect();
+    this.deessSlot.connect(this.deessOn ? this.deesser : this.presence);
+  }
 
   stop() {
     if (this.source) this.source.disconnect();
@@ -155,6 +190,7 @@ export class Mic {
     this.source = this.stream = null;
     this.active = false;
     this.recent.length = 0;
+    this.captured = [];
   }
 
   static async devices() {

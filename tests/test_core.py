@@ -110,6 +110,63 @@ def test_melody_quality():
     wrong = [{"start": 100 * 0.0116, "end": 900 * 0.0116, "midi": 64}]          # wrong pitch everywhere
     assert analysis.melody_quality(voice, wrong)["label"] == "rough"
 
+def _fake_log_probs(frames, n_classes=6, sure=0.9):
+    """Model output that hears the given class in each frame (log probabilities)."""
+    import numpy as np
+    lp = np.full((len(frames), n_classes), np.log((1 - sure) / (n_classes - 1)))
+    for t, c in enumerate(frames):
+        lp[t, c] = np.log(sure)
+    return lp
+
+
+def test_diction_alignment_and_word_scores():
+    from kairaok import diction
+    d = {"<pad>": 0, "|": 1, "a": 2, "b": 3, "c": 4, "d": 5}
+    words, tokens, owner = diction.tokenize("Ab, (yeah) cd!", d, "|")
+    assert words == ["ab", "cd"] and tokens == [2, 3, 1, 4, 5] and owner == [0, 0, -1, 1, 1]
+    # frames that clearly say "a b | c d" with pauses: both words perfect
+    heard = _fake_log_probs([0, 2, 2, 0, 3, 3, 1, 0, 4, 4, 0, 5, 5, 0])
+    pos = diction.align(heard, tokens, 0)
+    assert [p for p in pos if p >= 0] == [0, 0, 1, 1, 2, 3, 3, 4, 4]
+    got = diction.word_scores(heard, tokens, owner, 0, len(words))
+    assert got[0] > -0.01 and got[1] > -0.01, got
+    # the second word sung wrong ("a a" instead of "c d"): first stays perfect, second clearly worse
+    wrong = _fake_log_probs([0, 2, 2, 0, 3, 3, 1, 0, 2, 2, 0, 2, 2, 0])
+    got = diction.word_scores(wrong, tokens, owner, 0, len(words))
+    assert got[0] > -0.01 and got[1] < -3, got
+    assert diction.align(heard[:3], tokens, 0) is None              # too short for the words
+    # a long held "a" with the "b" missing ("la la la"): every letter counts the same,
+    # so the missing consonant pulls the word down instead of being outweighed
+    held = _fake_log_probs([0] + [2] * 9 + [2, 0, 1, 0, 4, 0, 5, 0])
+    got = diction.word_scores(held, tokens, owner, 0, len(words))
+    assert got[0] < -1.5, got
+
+
+def test_diction_check_line_compares_with_the_original(monkeypatch, tmp_path):
+    import numpy as np
+    from kairaok import diction
+    d = {"<pad>": 0, "|": 1, "a": 2, "b": 3, "c": 4, "d": 5}
+    model = {"model": None, "type": "torchaudio", "dict": d, "blank": 0, "sep": "|"}
+    clear = _fake_log_probs([0, 2, 2, 0, 3, 3, 1, 0, 4, 4, 0, 5, 5, 0])
+    mumbled = _fake_log_probs([0, 2, 2, 0, 3, 3, 1, 0, 2, 2, 0, 2, 2, 0])
+    monkeypatch.setattr(diction, "_model", lambda lang: model)
+    monkeypatch.setattr(diction, "_original", lambda song_dir, s, e: np.ones(diction.SR, np.float32))
+    # the original is clear; the singer's recording is marked by its first sample
+    monkeypatch.setattr(diction, "_log_probs", lambda m, audio: clear if audio[0] > 0.5 else mumbled)
+    monkeypatch.setattr(diction, "_language", lambda song, text: "en")
+    diction._ref_cache.clear()
+    song = {"id": "x", "lyrics": {"lines": [{"text": "ab cd", "start": 1, "end": 2}]}}
+    good = diction.check_line(tmp_path, song, 0, 0.6, 2.6, np.ones(diction.SR, np.float32))
+    assert (good["judged"], good["clear"]) == (2, 2), good
+    bad = diction.check_line(tmp_path, song, 0, 0.6, 2.6, np.zeros(diction.SR, np.float32))
+    assert (bad["judged"], bad["clear"]) == (2, 1), bad
+    # where even the original is unclear, the word is not judged
+    monkeypatch.setattr(diction, "_log_probs", lambda m, audio: mumbled)
+    diction._ref_cache.clear()
+    r = diction.check_line(tmp_path, song, 0, 0.6, 2.6, np.ones(diction.SR, np.float32))
+    assert r["judged"] == 1 and r["words"][1]["judged"] is False, r
+
+
 def test_pasted_lyrics_cleanup():
     from kairaok.lyrics import plain_to_texts
     text = """12 ContributorsSummer of My Life Lyrics

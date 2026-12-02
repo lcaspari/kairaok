@@ -151,18 +151,6 @@ def text_match(lyric_texts: list[str], heard_words: list[str]) -> dict:
     return {"score": round(matched / len(expected), 3), "expected": len(expected), "heard": len(heard)}
 
 
-def score_recording(audio_path: str, lyric_texts: list[str], language: Optional[str]) -> dict:
-    """Transcribe a recording of the singer and compare it with the lyrics."""
-    import whisperx
-
-    audio = whisperx.load_audio(audio_path)
-    model = whisperx.load_model(config.WHISPER_MODEL, DEVICE, compute_type="int8", language=language)
-    result = model.transcribe(audio, batch_size=4)
-    _free(model)
-    heard = [w for seg in result["segments"] for w in seg.get("text", "").split()]
-    return text_match(lyric_texts, heard)
-
-
 # ------------------------------------------------------------- known lyrics text
 
 

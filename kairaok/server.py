@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+
+import numpy as np
 import threading
-import uuid
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,9 +14,10 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import align, config, pipeline
+from . import align, config, diction, pipeline
 
 app = FastAPI(title="Kairaok")
 worker = ThreadPoolExecutor(max_workers=1)   # one song at a time: the models are heavy
@@ -143,33 +145,34 @@ def redo_melody(song_id: str) -> dict:
     return meta
 
 
-@app.post("/api/songs/{song_id}/text-score")
-def text_score(song_id: str, audio: UploadFile = File(...), start: float = Form(0.0),
-               end: float = Form(1e9)) -> dict:
-    """How much of the lyrics was recognisably sung in this microphone recording."""
+MAX_LINE_SECONDS = 40
+
+
+@app.post("/api/songs/{song_id}/lines/{idx}/check")
+async def check_line(song_id: str, idx: int, request: Request, start: float, end: float,
+                     rate: int = 16000) -> dict:
+    """Lyrics check for one sung line. Body: the singer's recording of the
+    window [start, end] (song time) as 16-bit mono PCM at `rate` Hz."""
     _meta_or_404(song_id)
+    if not diction.available():
+        return {"available": False, "reason": "WhisperX is not installed."}
     d = pipeline.song_dir(song_id)
     p = d / "song.json"
-    if not p.exists() or not align.available():
-        return {"available": False}
+    body = await request.body()
+    if not p.exists() or not (0 < end - start <= MAX_LINE_SECONDS) or len(body) > MAX_LINE_SECONDS * rate * 2 + 64:
+        raise HTTPException(400, "Not a line of this song")
+    sung = np.frombuffer(body[: len(body) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+    if rate != diction.SR:
+        from scipy.signal import resample_poly
+        g = np.gcd(rate, diction.SR)
+        sung = resample_poly(sung, diction.SR // g, rate // g).astype(np.float32)
     song = json.loads(p.read_text(encoding="utf-8"))
-    texts = [l["text"] for l in song["lyrics"]["lines"] if l["end"] > start and l["start"] < end]
-    if not texts:
-        return {"available": False}
-    suffix = Path(audio.filename or "take.webm").suffix[:8] or ".webm"
-    take = d / f"take-{uuid.uuid4().hex[:8]}{suffix}"   # two singers upload side by side
+    song["id"] = song_id
     try:
-        with open(take, "wb") as out:
-            while chunk := audio.file.read(1 << 20):
-                out.write(chunk)
-        # queued behind song preparation so two heavy models never run at once
-        result = worker.submit(align.score_recording, str(take), texts,
-                               song["lyrics"].get("language")).result()
+        result = await run_in_threadpool(diction.check_line, d, song, idx, start, end, sung)
         return {"available": True, **result}
     except Exception as exc:
-        return {"available": False, "error": str(exc)[:200]}
-    finally:
-        take.unlink(missing_ok=True)
+        return {"available": False, "reason": str(exc)[:200]}
 
 
 class ScoreRequest(BaseModel):
