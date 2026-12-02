@@ -1,5 +1,8 @@
 # Kairaok
 
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/lcaspari)
+[![PayPal](https://img.shields.io/badge/PayPal-0070BA?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/LucaCaspari)
+
 Turn any song into karaoke. Paste a YouTube link, wait a few minutes, sing.
 Kairaok isolates the singer from the band, finds the beat and the melody,
 gets time-synced lyrics, and shows the melody as note bars with your own voice
@@ -242,7 +245,4 @@ Pull requests are welcome. Never commit audio, stems, `library/` or lyric files:
 
 ## Support
 
-Kairaok is free. If you enjoy it and want to say thanks, you can buy me a coffee:
-
-- [Buy Me a Coffee](https://buymeacoffee.com/lcaspari)
-- [PayPal](https://paypal.me/LucaCaspari)
+Kairaok is free. If you enjoy it, you can [buy me a coffee](https://buymeacoffee.com/lcaspari) or send something via [PayPal](https://paypal.me/LucaCaspari).
