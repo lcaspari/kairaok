@@ -122,8 +122,8 @@ earlier or later.
 
 - **Blue bars** are the melody. The **gold line** is your voice. Where you hit a
   note, the bar turns **mint**. Octaves do not matter: sing where it is comfortable.
-- **Pink dashed bars** are spoken or rapped passages. There is no tune to hit, so
-  they score on timing: be heard while the bar passes.
+- **Dashed bars** are spoken or rapped passages, or ones without a clear pitch.
+  There is no tune to hit, so they score on timing: be heard while the bar passes.
 - Songs prepared before an update keep their old notes. "Timing and lyrics" has
   "Trace the melody again" to redo them without preparing the whole song again.
 - **Original singer** slider: the guide vocal, quiet by default. Turn it to zero
@@ -160,6 +160,16 @@ singer's score from that song goes to their points; the table ranks by points,
 then by duets won. "Later" moves a duet to the back of the queue. The
 tournament is saved in `library/tournament.json`, so a reload or restart does
 not lose it.
+
+**Melody tracking rating**: every song gets *good*, *fair* or *rough* (a small
+label in the songbook; details under "Timing and lyrics" → Melody). There is no
+correct melody to compare with, so the bars are compared with what the analysis
+heard in the vocal track: how much of the time someone audibly sings has a bar,
+and where the singer holds a clear pitch, how often a bar has that pitch (any
+octave). It also says how many bars are scored on pitch at all. Songs prepared
+before the rating existed are checked in the background after the app starts
+(10-20 seconds per song); this also applies the current rules for fitting bars
+to the lyrics.
 
 **Lyrics position**: under "Timing and lyrics" you can show the lyrics below the
 notes, above them, or word by word on the notes themselves.

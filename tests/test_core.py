@@ -94,6 +94,22 @@ def test_place_by_singing():
     assert [round(l["start"], 1) for l in lines] == [5.0, 20.0], lines             # one line per sung phrase
     assert all(l["words"] for l in lines) and lines[0]["end"] <= 9.0
 
+def test_melody_quality():
+    import numpy as np
+    from kairaok import analysis
+    times = np.arange(1000) * 0.0116
+    active = np.zeros(1000, bool); active[100:900] = True
+    midi = np.full(1000, np.nan); midi[100:900] = 60.0
+    voice = analysis.voice_summary(times, midi, active)
+    full = [{"start": 100 * 0.0116, "end": 900 * 0.0116, "midi": 72}]           # an octave up: fine
+    q = analysis.melody_quality(voice, full)
+    assert q["label"] == "good" and q["covered"] > 0.95 and q["fit"] > 0.95 and q["pitched"] == 1.0, q
+    half = [{"start": 100 * 0.0116, "end": 500 * 0.0116, "midi": 60}]           # second half missing
+    q = analysis.melody_quality(voice, half)
+    assert q["label"] == "rough" and 0.45 < q["covered"] < 0.55, q
+    wrong = [{"start": 100 * 0.0116, "end": 900 * 0.0116, "midi": 64}]          # wrong pitch everywhere
+    assert analysis.melody_quality(voice, wrong)["label"] == "rough"
+
 def test_pasted_lyrics_cleanup():
     from kairaok.lyrics import plain_to_texts
     text = """12 ContributorsSummer of My Life Lyrics

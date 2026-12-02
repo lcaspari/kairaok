@@ -1,6 +1,7 @@
 // The sing-along screen: playback, note highway, lyrics, microphone and score.
 
 import { Mic } from "./mic.js";
+import { describe as describeMelody } from "./quality.js";
 
 const $ = (id) => document.getElementById(id);
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -149,6 +150,12 @@ function setSong(song) {
   $("ly-artist").value = song.artist || "";
   $("ly-title").value = song.title || "";
   $("lyrics-source").textContent = lyricsSummary(song.lyrics);
+  const mq = describeMelody(song.melody_quality);
+  $("melody-quality").hidden = !mq;
+  if (mq) {
+    $("mq-summary").textContent = mq.label === "good" ? "Melody tracking is good." : `Melody tracking is ${mq.label}.`;
+    $("mq-details").textContent = `${mq.details} ${mq.advice}`;
+  }
   document.title = `${song.title} · Kairaok`;
 }
 
@@ -405,6 +412,10 @@ async function finish() {
     checkText(two ? [0, 1] : [0]);                  // fills in "Lyrics" when the server has listened
     let detail = two ? `${singer(0)} on the left, ${singer(1)} on the right.`
       : `You hit ${Math.round(accuracy * 100)}% of the notes' total length.`;
+    const mq = describeMelody(S.song?.melody_quality);
+    if (mq && mq.label !== "good") {
+      detail += ` The melody of this song was traced ${mq.label === "fair" ? "only fairly well" : "roughly"}, so take the score as a ${mq.label} guide.`;
+    }
     const state = S;
     if (S.onResult) {                               // a tournament duet counts once
       const report = S.onResult;
@@ -555,10 +566,10 @@ function draw(heard) {
     const active = n.start <= heard && n.end > heard;
     roundRect(g, x1, yy, w, barH);
     if (n.free) {
-      // spoken or rapped: outlined in pink, any pitch counts
-      g.fillStyle = n.end < heard ? "rgba(255,79,163,0.08)" : "rgba(255,79,163,0.16)";
+      // spoken, rapped or no clear pitch: same blue, dashed outline, only timing counts
+      g.fillStyle = n.end < heard ? "rgba(155,232,255,0.16)" : active ? "rgba(155,232,255,0.42)" : "rgba(155,232,255,0.30)";
       g.fill();
-      g.strokeStyle = n.end < heard ? "rgba(255,79,163,0.35)" : "rgba(255,79,163,0.8)";
+      g.strokeStyle = n.end < heard ? "rgba(155,232,255,0.35)" : "rgba(155,232,255,0.85)";
       g.lineWidth = 1.5; g.setLineDash([5, 4]); g.stroke(); g.setLineDash([]);
     } else {
       g.fillStyle = n.end < heard ? "rgba(155,232,255,0.16)" : active ? "rgba(155,232,255,0.42)" : "rgba(155,232,255,0.30)";

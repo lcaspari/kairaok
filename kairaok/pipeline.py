@@ -99,6 +99,48 @@ def _reconcile(song: dict) -> None:
     song["notes_raw"], ly["raw_lines"] = raw_notes, raw_lines
     song["notes"] = notes
     ly["lines"] = lyrics.finalize(lines, song["duration"])
+    song["melody_quality"] = analysis.melody_quality(song.get("voice"), notes)
+
+
+# One song.json is never changed by two jobs at once (e.g. new lyrics while the
+# background melody check runs on the same song).
+_song_locks: dict[str, threading.Lock] = {}
+
+
+def _song_lock(song_id: str) -> threading.Lock:
+    with _lock:
+        return _song_locks.setdefault(song_id, threading.Lock())
+
+
+def check_melody(song_id: str) -> bool:
+    """Rate how well a song's melody was traced (songs prepared before the
+    rating existed). Also applies the current fitting rules to its bars.
+    Returns True if the song was updated."""
+    d = song_dir(song_id)
+    with _song_lock(song_id):
+        meta = read_meta(song_id) or {}
+        if meta.get("status") != "ready" or not (d / "song.json").exists() or not (d / "vocals.flac").exists():
+            return False
+        song = json.loads((d / "song.json").read_text(encoding="utf-8"))
+        if song.get("voice") and song.get("melody_quality"):
+            return False
+        if not song.get("voice"):
+            times, midi, _, active, _ = analysis.track_pitch(d / "vocals.flac")
+            song["voice"] = analysis.voice_summary(times, midi, active)
+        _reconcile(song)
+        (d / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
+    write_meta(song_id, melody_quality=song["melody_quality"])
+    return True
+
+
+def check_all_melodies() -> None:
+    """Background pass at start-up: rate every song that has no rating yet."""
+    for meta in list_songs():
+        if meta.get("status") == "ready" and not meta.get("melody_quality"):
+            try:
+                check_melody(meta["id"])
+            except Exception:
+                traceback.print_exc()
 
 
 class _Status:
@@ -178,7 +220,7 @@ def process_song(song_id: str, upload: Optional[Path] = None) -> None:
         (d / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
         write_meta(song_id, status="ready", step="ready", step_label="Ready to sing", progress=1.0,
                    bpm=beat_info["bpm"], lyrics_source=lyr["source"], warnings=lyr["warnings"],
-                   error=None)
+                   error=None, melody_quality=song["melody_quality"])
     except Exception as exc:
         traceback.print_exc()
         write_meta(song_id, status="error", error=str(exc) or exc.__class__.__name__)
@@ -189,17 +231,18 @@ def redo_lyrics(song_id: str, artist: str, title: str, pasted: str, mode: str) -
     st = _Status(song_id)
     d = song_dir(song_id)
     try:
-        song = json.loads((d / "song.json").read_text(encoding="utf-8"))
-        st.step("lyrics", "Finding and timing the lyrics", 0.05, 0.98)
-        lyr = build_lyrics(d, artist, title, song["duration"], pasted,
-                           song.get("notes_raw") or song["notes"], st, mode)
-        song.update({"lyrics": lyr, "artist": artist, "title": title})
-        _reconcile(song)
-        (d / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
+        with _song_lock(song_id):
+            song = json.loads((d / "song.json").read_text(encoding="utf-8"))
+            st.step("lyrics", "Finding and timing the lyrics", 0.05, 0.98)
+            lyr = build_lyrics(d, artist, title, song["duration"], pasted,
+                               song.get("notes_raw") or song["notes"], st, mode)
+            song.update({"lyrics": lyr, "artist": artist, "title": title})
+            _reconcile(song)
+            (d / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
         extra = {"pasted_lyrics": pasted} if pasted.strip() and mode != "transcribe" else {}
         write_meta(song_id, status="ready", step="ready", step_label="Ready to sing", progress=1.0,
                    artist=artist, title=title, lyrics_source=lyr["source"],
-                   warnings=lyr["warnings"], error=None, **extra)
+                   warnings=lyr["warnings"], error=None, melody_quality=song["melody_quality"], **extra)
     except Exception as exc:
         traceback.print_exc()
         # the song itself is still singable
@@ -211,16 +254,19 @@ def redo_melody(song_id: str) -> None:
     """Trace the melody again for a prepared song (stems, beats and lyrics are kept)."""
     st = _Status(song_id)
     d = song_dir(song_id)
+    quality = {}
     try:
-        song = json.loads((d / "song.json").read_text(encoding="utf-8"))
-        st.step("melody", "Tracing the melody", 0.05, 0.98)
-        song.update(analysis.analyze_melody(d / "vocals.flac", song["beats"], st.progress))
-        song["notes_raw"] = song["notes"]
-        _reconcile(song)
-        (d / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
+        with _song_lock(song_id):
+            song = json.loads((d / "song.json").read_text(encoding="utf-8"))
+            st.step("melody", "Tracing the melody", 0.05, 0.98)
+            song.update(analysis.analyze_melody(d / "vocals.flac", song["beats"], st.progress))
+            song["notes_raw"] = song["notes"]
+            _reconcile(song)
+            (d / "song.json").write_text(json.dumps(song, ensure_ascii=False), encoding="utf-8")
+        quality = {"melody_quality": song["melody_quality"]}
     except Exception:
         traceback.print_exc()
-    write_meta(song_id, status="ready", step="ready", step_label="Ready to sing", progress=1.0)
+    write_meta(song_id, status="ready", step="ready", step_label="Ready to sing", progress=1.0, **quality)
 
 
 # ---------------------------------------------------------------------- lyrics

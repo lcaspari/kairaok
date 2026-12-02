@@ -452,3 +452,11 @@ input[type="range"]:disabled { opacity: 0.4; }
 .ly-last summary { color: var(--mute); cursor: pointer; width: fit-content; font-size: 0.9rem; }
 .ly-last summary:hover { color: var(--paper); }
 .ly-last .hint { margin-top: 0.6rem; }
+
+/* melody tracking rating */
+.mq { margin-left: 0.6rem; font-size: 0.78rem; padding: 0.08rem 0.5rem; border-radius: var(--r-bar); background: var(--velvet-2); color: var(--mute); }
+.mq::before { content: ""; display: inline-block; width: 0.45rem; height: 0.45rem; border-radius: 50%; margin-right: 0.35rem; vertical-align: 0.05rem; background: currentColor; }
+.mq-good { color: var(--mint); }
+.mq-fair { color: var(--gold); }
+.mq-rough { color: var(--violet); }
+.mq-details { color: var(--mute); font-size: 0.88rem; margin-top: 0.35rem !important; }

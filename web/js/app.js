@@ -3,6 +3,7 @@
 
 import * as stage from "./stage.js";
 import * as cup from "./tournament.js";
+import { describe as describeMelody } from "./quality.js";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -86,7 +87,14 @@ function render() {
     main.append(el("div", "song-title", s.title || "New song"));
     if (s.status === "ready") {
       const bits = [s.artist, s.lyrics_source === "none" ? "no lyrics yet" : null].filter(Boolean);
-      main.append(el("div", "song-sub", bits.join(", ")));
+      const sub = el("div", "song-sub", bits.join(", "));
+      const q = describeMelody(s.melody_quality);
+      if (q) {
+        const chip = el("span", `mq mq-${q.label}`, `melody ${q.label}`);
+        chip.title = `${q.details} ${q.advice}`;
+        sub.append(chip);
+      }
+      main.append(sub);
     } else if (s.status === "error") {
       main.append(el("div", "song-sub is-error", s.error || "Something went wrong while preparing this song."));
     } else {

@@ -449,9 +449,78 @@ def fix_octaves(notes: list[dict], window: float = 3.0, max_leap: float = 6.5) -
     return moved
 
 
+# ------------------------------------------------------- tracking quality
+# There is no correct melody to compare against, so the rating compares the
+# bars with what the analysis itself heard in the vocal track:
+#   covered  share of the time the singer is audible that has a bar
+#   fit      where the singer holds a clear pitch, share with a bar of that
+#            pitch (any octave; a dashed bar there counts half)
+#   clear    share of the singing with a clear pitch at all (low for rap and
+#            spoken parts; describes the song more than the tracking)
+
+VOICE_STEP = 4                  # store the voice every 4th frame (46 ms)
+QUALITY_GOOD, QUALITY_FAIR = 0.70, 0.50
+
+
+def voice_summary(times: np.ndarray, midi: np.ndarray, active: np.ndarray) -> dict:
+    """Compact record of what was heard, kept in song.json so the rating can be
+    redone whenever the bars change (e.g. after new lyrics)."""
+    step = VOICE_STEP
+    act = active[::step]
+    spans, start = [], None
+    for k, on in enumerate(list(act) + [False]):
+        if on and start is None:
+            start = k
+        elif not on and start is not None:
+            spans.append([start, k])
+            start = None
+    pitch = [None if np.isnan(v) else round(float(v), 1) for v in midi[::step]]
+    return {"step": round(float(times[1] - times[0]) * step, 5) if len(times) > 1 else 0.0464,
+            "active": spans, "pitch": pitch}
+
+
+def melody_quality(voice: dict, notes: list[dict]) -> Optional[dict]:
+    if not voice or not voice.get("pitch"):
+        return None
+    step = voice["step"]
+    n = len(voice["pitch"])
+    active = np.zeros(n, dtype=bool)
+    for a, b in voice["active"]:
+        active[a:b] = True
+    pitch = np.array([np.nan if v is None else v for v in voice["pitch"]], dtype=float)
+    bar = np.full(n, np.nan)
+    dashed = np.zeros(n, dtype=bool)
+    for nt in notes:
+        a, b = int(round(nt["start"] / step)), int(round(nt["end"] / step))
+        bar[a:b] = nt["midi"]
+        dashed[a:b] = bool(nt.get("free"))
+    if not active.any():
+        return None
+    has_bar = ~np.isnan(bar)
+    covered = float((active & has_bar).sum() / active.sum())
+    clear = active & ~np.isnan(pitch)
+    clear_share = float(clear.sum() / active.sum())
+    if clear.sum() >= 20:
+        d = np.abs((pitch[clear] - bar[clear] + 6) % 12 - 6)      # octave does not matter
+        score = np.where(np.isnan(bar[clear]), 0.0,
+                         np.where(dashed[clear], 0.5, (d <= 1.0).astype(float)))
+        fit = float(score.mean())
+        overall = covered * fit
+    else:                                                       # (almost) no clear pitch: rap, speech
+        fit = None
+        overall = covered
+    label = "good" if overall >= QUALITY_GOOD else "fair" if overall >= QUALITY_FAIR else "rough"
+    total = sum(nt["end"] - nt["start"] for nt in notes) or 1.0
+    solid = sum(nt["end"] - nt["start"] for nt in notes if not nt.get("free")) / total
+    return {"covered": round(covered, 3), "fit": None if fit is None else round(fit, 3),
+            "clear": round(clear_share, 3), "overall": round(overall, 3), "label": label,
+            "pitched": round(solid, 3)}     # share of bar time scored on pitch (solid bars)
+
+
 def analyze_melody(vocals_path: Path, beats: list[float],
                    progress: Optional[ProgressFn] = None) -> dict:
     times, midi, guess, active, onsets = track_pitch(vocals_path, progress)
+    voice = voice_summary(times, midi, active)
     notes = snap_to_beats(notes_from_pitch(times, midi, guess, active, onsets), beats)
     fix_octaves(notes)
     if notes:
@@ -472,4 +541,4 @@ def analyze_melody(vocals_path: Path, beats: list[float],
                 n["midi"] += 12
     else:
         lo, hi = 55, 72
-    return {"notes": notes, "range": [lo, hi]}
+    return {"notes": notes, "range": [lo, hi], "voice": voice}

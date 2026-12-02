@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +37,8 @@ def _meta_or_404(song_id: str) -> dict:
 def _startup() -> None:
     config.LIBRARY.mkdir(parents=True, exist_ok=True)
     pipeline.mark_interrupted()
+    # rate the melody of songs prepared before the rating existed, one by one in the background
+    threading.Thread(target=pipeline.check_all_melodies, name="melody-check", daemon=True).start()
 
 
 @app.get("/api/status")
@@ -92,6 +95,7 @@ def song_data(song_id: str):
         raise HTTPException(404, "This song is not ready yet")
     song = json.loads(p.read_text(encoding="utf-8"))
     song.pop("notes_raw", None)                     # only needed for re-syncing
+    song.pop("voice", None)                         # only needed for the melody rating
     song.get("lyrics", {}).pop("raw_lines", None)
     return JSONResponse(song)
 

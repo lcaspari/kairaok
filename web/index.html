@@ -275,7 +275,11 @@
 
     <section>
       <h3>Melody</h3>
-      <p class="hint">Blue bars are sung notes. Pink dashed bars are spoken or rapped passages, where timing counts and pitch does not. Songs added before an update keep their old notes until you trace them again.</p>
+      <div id="melody-quality" class="ly-now" hidden>
+        <p><span class="ly-now-label">Now:</span> <span id="mq-summary"></span></p>
+        <p id="mq-details" class="mq-details"></p>
+      </div>
+      <p class="hint">Solid bars are sung notes. Dashed bars are spoken, rapped or unclear passages, where timing counts and pitch does not.</p>
       <div class="sheet-actions">
         <button id="redo-melody" class="btn btn-quiet" type="button">Trace the melody again</button>
       </div>
