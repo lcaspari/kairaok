@@ -12,12 +12,16 @@ as a public website. Downloading from YouTube may break YouTube's terms of servi
 whether you use that part is your decision.
 
 The songbook: paste a YouTube link, or add a song with your own lyrics or an audio file.
+Your best-sung songs are on the left, the searchable song list with a melody rating
+for each song in the middle, and the duet tournament on the right.
 
-![The Kairaok songbook with a link field and a list of prepared songs](docs/screenshots/songbook.png)
+![The Kairaok songbook with the Top 10, the link field, the searchable song list with melody ratings, and the tournament panel](docs/screenshots/songbook.png)
 
-The sing screen: the melody scrolls as note bars, your voice is drawn on top as a gold line, and the lyrics light up word by word.
+The sing screen: the melody scrolls as note bars, your voice is drawn on top as a gold
+line, bars turn mint where you hit them, and the lyrics light up as they are sung. Melody,
+Rhythm and the score run along at the top.
 
-![The Kairaok sing screen with note bars, highlighted lyrics and the mixer](docs/screenshots/sing-screen.png)
+![The Kairaok sing screen with note bars, your pitch line, highlighted lyrics, live scores and the microphone controls](docs/screenshots/sing-screen.png)
 
 ## Install
 
@@ -235,3 +239,10 @@ Run the checks inside the environment with `python tests/test_core.py`.
 
 Pull requests are welcome. Never commit audio, stems, `library/` or lyric files:
 `.gitignore` keeps them out, so please do not force-add them.
+
+## Support
+
+Kairaok is free. If you enjoy it and want to say thanks, you can buy me a coffee:
+
+- [Buy Me a Coffee](https://buymeacoffee.com/lcaspari)
+- [PayPal](https://paypal.me/LucaCaspari)
